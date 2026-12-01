@@ -1,6 +1,5 @@
 use std::{
-    borrow::Cow,
-    cmp::Reverse,
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     fmt::Write as _,
 };
@@ -9,7 +8,7 @@ use chrono_tz::Tz;
 
 use crate::{
     concerts::{Concert, format_time},
-    store::{Artist, DashboardRevision, ImageKind, Status},
+    store::{Artist, CrawlBatch, DashboardRevision, ImageKind, Status, WatchlistEntry},
 };
 
 pub(super) fn render(
@@ -69,53 +68,31 @@ pub(super) fn render(
     html
 }
 
-pub(super) fn render_live_content(status: &Status, now: i64) -> String {
-    let mut html = String::new();
-    render_home(&mut html, status, "", None, now);
-    html
-}
-
-fn render_home(html: &mut String, status: &Status, map: &str, notice: Option<&str>, now: i64) {
-    html.push_str(r#"<section class="events" aria-labelledby="events-title">"#);
-
-    let mut concert_counts = HashMap::new();
+fn recent_events(status: &Status, now: i64) -> (Vec<(u64, &Concert)>, String, String) {
     let mut events = Vec::new();
     let mut shown = HashSet::new();
     let mut failures = 0;
     let mut fetched = 0;
     for (id, artist) in &status.artists {
-        let mut count = 0;
         if let Some(artist) = artist {
             failures += usize::from(artist.error.is_some());
             fetched += usize::from(artist.last_success_ms.is_some());
             for event in artist.concerts.iter().filter(|event| event.is_active(now)) {
-                count += 1;
                 if shown.insert(event.id) {
                     events.push((*id, event));
                 }
             }
         }
-        concert_counts.insert(*id, count);
     }
     events.sort_by_key(|(_, event)| (event.start_ms, event.id));
-    let next_run = escape(&next_run_label(status, now));
-    let _ = write!(
-        html,
-        r#"<div class="page-heading"><div><h1 id="events-title">最近演出</h1><p class="subtitle" data-event-count>{} 场即将开始或正在进行</p></div>
-<p class="schedule-status" data-plan-status>{next_run}</p></div>"#,
-        events.len()
-    );
-    html.push_str("<div data-crawl-status>");
-    if failures > 0 {
-        let _ = write!(
-            html,
+    let warning = if failures > 0 {
+        format!(
             r#"<p class="notice warning">{failures} 位艺人最近一次抓取失败，已有演出继续显示。</p>"#
-        );
-    }
-    html.push_str(r#"</div><div class="event-overview">"#);
-    html.push_str(map);
-    html.push_str(r#"<section class="event-feed" aria-labelledby="event-feed-title"><h2 id="event-feed-title">演出列表</h2>"#);
-    if events.is_empty() {
+        )
+    } else {
+        String::new()
+    };
+    let empty = if events.is_empty() {
         let message = if status.artists.is_empty() {
             "添加你想关注的艺人，DJCat 会在下一轮查询演出。"
         } else if fetched == 0 {
@@ -123,25 +100,98 @@ fn render_home(html: &mut String, status: &Status, map: &str, notice: Option<&st
         } else {
             "监控列表暂时没有即将开始或正在进行的演出。"
         };
-        let _ = write!(
-            html,
+        format!(
             r#"<div class="empty events-empty"><span class="empty-icon" aria-hidden="true">♪</span><p>{message}</p></div>"#
-        );
+        )
+    } else {
+        String::new()
+    };
+    (events, warning, empty)
+}
+
+fn render_event(html: &mut String, status: &Status, artist_id: u64, concert: &Concert, now: i64) {
+    let artist = status
+        .artists
+        .iter()
+        .find(|(id, _)| *id == artist_id)
+        .and_then(|(_, artist)| artist.as_ref());
+    let name = status.artist_name(artist_id, artist);
+    render_concert(html, status, concert, artist_id, &name, now);
+}
+
+const EMPTY_WATCHLIST: &str = r#"<p class="empty">你的监控列表是空的。</p>"#;
+
+#[derive(serde::Serialize)]
+pub(super) struct LiveContent {
+    event_count: String,
+    warning: String,
+    empty_events: String,
+    empty_watchlist: &'static str,
+    concert_order: Vec<String>,
+    concerts: HashMap<u64, String>,
+    artist_tiles: HashMap<u64, String>,
+}
+
+pub(super) fn render_live_content(status: &Status, now: i64) -> LiveContent {
+    let (events, warning, empty_events) = recent_events(status, now);
+    let concert_order = events
+        .iter()
+        .map(|(_, event)| event.id.to_string())
+        .collect();
+    let concerts = events
+        .iter()
+        .map(|(artist_id, event)| {
+            let mut html = String::new();
+            render_event(&mut html, status, *artist_id, event, now);
+            (event.id, html)
+        })
+        .collect();
+    let artist_tiles = status
+        .ordered_artists(now)
+        .into_iter()
+        .map(|entry| {
+            let mut html = String::new();
+            let id = entry.id;
+            render_artist_tile(&mut html, status, entry, None);
+            (id, html)
+        })
+        .collect();
+    LiveContent {
+        event_count: format!("{} 场即将开始或正在进行", events.len()),
+        warning,
+        empty_events,
+        empty_watchlist: if status.artists.is_empty() {
+            EMPTY_WATCHLIST
+        } else {
+            ""
+        },
+        concert_order,
+        concerts,
+        artist_tiles,
+    }
+}
+
+fn render_home(html: &mut String, status: &Status, map: &str, notice: Option<&str>, now: i64) {
+    let (events, warning, empty) = recent_events(status, now);
+    let next_run = escape(&next_run_label(status, now));
+    let _ = write!(
+        html,
+        r#"<section class="events" aria-labelledby="events-title"><div class="page-heading"><div><h1 id="events-title">最近演出</h1><p class="subtitle" data-event-count>{} 场即将开始或正在进行</p></div>
+<p class="schedule-status" data-plan-status>{next_run}</p></div><div data-crawl-status>{warning}</div><div class="event-overview">{map}
+<section class="event-feed" aria-labelledby="event-feed-title"><h2 id="event-feed-title">演出列表</h2>"#,
+        events.len()
+    );
+    if events.is_empty() {
+        html.push_str(&empty);
     } else {
         html.push_str(r#"<div class="concert-grid">"#);
         for (artist_id, concert) in events {
-            let artist = status
-                .artists
-                .iter()
-                .find(|(id, _)| *id == artist_id)
-                .and_then(|(_, artist)| artist.as_ref());
-            let name = display_artist_name(artist_id, artist_name(status, artist_id, artist));
-            render_concert(html, status, concert, artist_id, &name, now);
+            render_event(html, status, artist_id, concert, now);
         }
         html.push_str("</div>");
     }
     html.push_str("</section></div></section>");
-    render_watchlist(html, status, &concert_counts, notice);
+    render_watchlist(html, status, now, notice);
 }
 
 pub(super) fn next_run_label(status: &Status, now: i64) -> String {
@@ -327,12 +377,70 @@ fn show_time(concert: &Concert, timezone: Tz) -> String {
     }
 }
 
-fn render_watchlist(
-    html: &mut String,
-    status: &Status,
-    concert_counts: &HashMap<u64, usize>,
-    notice: Option<&str>,
-) {
+#[derive(serde::Serialize)]
+pub(super) struct CrawlIndicator {
+    state: &'static str,
+    label: String,
+}
+
+fn active_crawl(status: &Status) -> Option<(&'static str, &CrawlBatch)> {
+    let active_batch = |batch: &&CrawlBatch| batch.started && batch.pending();
+    let daily = status
+        .plan
+        .as_ref()
+        .map(|plan| &plan.batch)
+        .filter(active_batch);
+    let manual = status.manual_crawl.as_ref().filter(active_batch);
+    daily
+        .map(|batch| ("每日抓取", batch))
+        .or_else(|| manual.map(|batch| ("临时抓取", batch)))
+}
+
+pub(super) fn crawl_indicators(status: &Status) -> HashMap<u64, CrawlIndicator> {
+    let Some((kind, batch)) = active_crawl(status) else {
+        return HashMap::new();
+    };
+    let artists: HashMap<_, _> = status
+        .artists
+        .iter()
+        .map(|(id, artist)| (*id, artist.as_ref()))
+        .collect();
+    let mut indicators = HashMap::new();
+    let mut queue_position = 0;
+    for (index, &id) in batch.artist_ids.iter().enumerate() {
+        let Some(&artist) = artists.get(&id) else {
+            continue;
+        };
+        let (state, label) = match index.cmp(&batch.cursor) {
+            Ordering::Greater => {
+                queue_position += 1;
+                ("queued", format!("{kind} · 排队第 {queue_position} 位"))
+            }
+            Ordering::Equal if status.request_artist == Some(id) => {
+                ("fetching", format!("{kind} · 抓取中"))
+            }
+            Ordering::Equal => ("waiting", format!("{kind} · 等待间隔")),
+            Ordering::Less => {
+                let Some(artist) = artist else { continue };
+                if status
+                    .crawl_started_ms
+                    .is_some_and(|start| artist.last_attempt_ms < start)
+                {
+                    continue;
+                }
+                if artist.error.is_some() {
+                    ("failed", format!("{kind} · 失败"))
+                } else {
+                    ("completed", format!("{kind} · 已完成"))
+                }
+            }
+        };
+        indicators.insert(id, CrawlIndicator { state, label });
+    }
+    indicators
+}
+
+fn render_watchlist(html: &mut String, status: &Status, now: i64, notice: Option<&str>) {
     let _ = write!(
         html,
         r#"<section class="watchlist" id="watchlist" aria-labelledby="watchlist-title">
@@ -345,58 +453,66 @@ fn render_watchlist(
         render_notice(html, notice);
     }
     if status.artists.is_empty() {
-        html.push_str(r#"<p class="empty">你的监控列表是空的。</p></div></section>"#);
+        html.push_str(EMPTY_WATCHLIST);
+        html.push_str("</div></section>");
         return;
     }
-    let mut artists: Vec<_> = status
-        .artists
-        .iter()
-        .map(|(id, artist)| {
-            let name = artist_name(status, *id, artist.as_ref());
-            (id, artist, display_artist_name(*id, name))
-        })
-        .collect();
-    artists.sort_by(|(id_a, _, name_a), (id_b, _, name_b)| {
-        (Reverse(concert_counts[id_a]), name_a).cmp(&(Reverse(concert_counts[id_b]), name_b))
-    });
+    let indicators = crawl_indicators(status);
     html.push_str(r#"<ul class="artist-grid">"#);
-    for (id, artist, display_name) in artists {
-        let text = escape(&display_name);
-        let initial = escape(&display_name.chars().next().unwrap_or('♪').to_string());
-        let active_count = concert_counts[id];
-        let state = artist_state(
-            artist.as_ref(),
-            active_count,
-            status.settings.schedule.timezone,
-        );
-        let _ = write!(
-            html,
-            r#"<li class="artist-tile" data-artist-id="{id}" data-artist-name="{text}" data-concert-count="{active_count}" title="{}">
-<div class="avatar-wrap"><span class="avatar" aria-hidden="true"><span data-artist-initial>{initial}</span>"#,
-            escape(&state)
-        );
-        image(
-            html,
-            ImageKind::Artist,
-            *id,
-            status.avatars.get(id).map(String::as_str),
-        );
-        html.push_str("</span>");
-        if active_count > 0 {
-            let _ = write!(
-                html,
-                r#"<span class="show-badge" aria-hidden="true">{active_count}</span>"#
-            );
-        }
-        let _ = write!(
-            html,
-            r#"</div><span class="artist-name">{text}</span><span class="sr-only">{}</span>
-<button class="artist-more" type="button" data-artist-menu aria-label="{text}的更多操作" aria-expanded="false" aria-controls="artist-actions-{id}"></button>
-<div class="artist-menu" id="artist-actions-{id}" hidden><button type="button" data-remove-artist>移除艺人</button></div></li>"#,
-            escape(&state)
-        );
+    for entry in ordered_watchlist(status, now) {
+        let indicator = indicators.get(&entry.id);
+        render_artist_tile(html, status, entry, indicator);
     }
     html.push_str("</ul></div></section>");
+}
+
+fn render_artist_tile(
+    html: &mut String,
+    status: &Status,
+    entry: WatchlistEntry<'_>,
+    indicator: Option<&CrawlIndicator>,
+) {
+    let WatchlistEntry {
+        id,
+        artist,
+        display_name,
+        concert_count: active_count,
+        ..
+    } = entry;
+    let text = escape(&display_name);
+    let initial = escape(&display_name.chars().next().unwrap_or('♪').to_string());
+    let state = artist_state(artist, active_count, status.settings.schedule.timezone);
+    let _ = write!(
+        html,
+        r#"<li class="artist-tile" data-artist-id="{id}" data-artist-name="{text}" title="{}">
+<div class="avatar-wrap"><span class="avatar" aria-hidden="true"><span data-artist-initial>{initial}</span>"#,
+        escape(&state)
+    );
+    image(
+        html,
+        ImageKind::Artist,
+        id,
+        status.avatars.get(&id).map(String::as_str),
+    );
+    html.push_str("</span>");
+    if active_count > 0 {
+        let _ = write!(
+            html,
+            r#"<span class="show-badge" aria-hidden="true">{active_count}</span>"#
+        );
+    }
+    let (crawl_state, crawl_label, hidden) = indicator.map_or_else(
+        || ("", String::new(), " hidden"),
+        |indicator| (indicator.state, escape(&indicator.label), ""),
+    );
+    let _ = write!(
+        html,
+        r#"<button class="artist-crawl-dot" type="button" data-artist-crawl data-state="{crawl_state}" aria-label="{crawl_label}"{hidden}><span aria-hidden="true">{crawl_label}</span></button>
+</div><span class="artist-name">{text}</span><span class="sr-only">{}</span>
+<button class="artist-more" type="button" data-artist-menu aria-label="{text}的更多操作" aria-expanded="false" aria-controls="artist-actions-{id}"></button>
+<div class="artist-menu" id="artist-actions-{id}" hidden><button type="button" data-remove-artist>移除艺人</button></div></li>"#,
+        escape(&state)
+    );
 }
 
 fn artist_state(artist: Option<&Artist>, count: usize, timezone: Tz) -> String {
@@ -547,37 +663,25 @@ fn render_notice(html: &mut String, notice: &str) {
     let _ = write!(html, r#"<p class="{class}" role="status">{message}</p>"#);
 }
 
-pub(super) fn ordered_artist_names(status: &Status) -> Vec<(String, Option<&str>)> {
-    let mut names: Vec<_> = status
-        .artists
-        .iter()
-        .map(|(id, artist)| {
-            let name = artist_name(status, *id, artist.as_ref());
-            (*id, name, display_artist_name(*id, name))
-        })
-        .collect();
-    names.sort_by(|a, b| a.2.cmp(&b.2));
-    names
+pub(super) fn ordered_artist_names(status: &Status, now: i64) -> Vec<(String, Option<&str>)> {
+    ordered_watchlist(status, now)
         .into_iter()
-        .map(|(id, name, _)| (id.to_string(), name))
+        .map(|entry| (entry.id.to_string(), entry.name))
         .collect()
 }
 
-fn artist_name<'a>(status: &'a Status, id: u64, artist: Option<&'a Artist>) -> Option<&'a str> {
-    status
-        .profiles
-        .get(&id)
-        .map(|profile| profile.name.as_str())
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| {
-            artist
-                .and_then(|artist| artist.name.as_deref())
-                .filter(|name| !name.trim().is_empty())
-        })
-}
-
-fn display_artist_name(id: u64, name: Option<&str>) -> Cow<'_, str> {
-    name.map_or_else(|| Cow::Owned(format!("艺人 {id}")), Cow::Borrowed)
+fn ordered_watchlist(status: &Status, now: i64) -> Vec<WatchlistEntry<'_>> {
+    let mut entries = status.ordered_artists(now);
+    if let Some((_, batch)) = active_crawl(status) {
+        let ranks: HashMap<_, _> = batch
+            .artist_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect();
+        entries.sort_by_key(|entry| ranks.get(&entry.id).copied().unwrap_or(usize::MAX));
+    }
+    entries
 }
 
 fn escape(value: &str) -> String {
@@ -592,6 +696,103 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crawl_indicators_follow_the_active_batch_and_hide_after_completion() -> anyhow::Result<()> {
+        use crate::store::{CrawlPlan, Plan, RequestKind, Settings, Store};
+
+        let folder = tempfile::tempdir()?;
+        let ids = [3, 4, 5, 6];
+        let settings = Settings::default();
+        let store = Store::open(&folder.path().join("djcat.redb"), &ids, settings)?;
+        let daily = Plan {
+            day: 1,
+            schedule_key: settings.schedule.key(),
+            run_at_ms: 1_000,
+            batch: CrawlBatch::default(),
+        };
+        store.save_plan(&daily)?;
+        assert!(crawl_indicators(&store.status(1_000)?).is_empty());
+
+        let mut plan = CrawlPlan::Daily(daily);
+        plan.batch_mut().artist_ids = ids.to_vec();
+        plan.batch_mut().started = true;
+        store.save_crawl(&plan, Some(1_000))?;
+        let indicators = crawl_indicators(&store.status(1_000)?);
+        assert_eq!(indicators[&3].state, "waiting");
+        assert_eq!(indicators[&5].label, "每日抓取 · 排队第 2 位");
+
+        let mut updates = store.dashboard_updates();
+        assert!(store.begin_request(3, RequestKind::Crawl)?);
+        assert!(updates.has_changed()?);
+        updates.borrow_and_update();
+        assert_eq!(
+            crawl_indicators(&store.status(1_010)?)[&3].state,
+            "fetching"
+        );
+        store.finish_request(1_100)?;
+        assert!(updates.has_changed()?);
+        assert_eq!(crawl_indicators(&store.status(1_020)?)[&3].state, "waiting");
+
+        plan.batch_mut().cursor = 1;
+        store.record_attempt(3, Ok(Vec::new()), 1_020, &plan)?;
+        plan.batch_mut().cursor = 2;
+        store.record_attempt(4, Err(anyhow::anyhow!("timeout")), 1_030, &plan)?;
+        store.record_profile(
+            6,
+            Some(&crate::concerts::ArtistProfile {
+                name: "Alpha".into(),
+                avatar: None,
+            }),
+            1_030,
+        )?;
+        assert_eq!(store.watchlist(1_030)?, [6, 3, 4, 5]);
+        store.queue_manual_crawl(1_030)?;
+        assert_eq!(store.manual_crawl()?.unwrap().artist_ids, [6, 3, 4, 5]);
+        let snapshot = store.status(1_030)?;
+        let visible_order = |snapshot: &Status| {
+            ordered_artist_names(snapshot, 1_030)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible_order(&snapshot), ["3", "4", "5", "6"]);
+        let indicators = crawl_indicators(&snapshot);
+        assert_eq!(indicators[&3].label, "每日抓取 · 已完成");
+        assert_eq!(indicators[&4].state, "failed");
+        assert_eq!(indicators[&5].state, "waiting");
+        assert_eq!(indicators[&6].label, "每日抓取 · 排队第 1 位");
+
+        for id in [5, 6] {
+            plan.batch_mut().cursor += 1;
+            store.record_attempt(id, Ok(Vec::new()), 1_040, &plan)?;
+        }
+        let status = store.status(1_040)?;
+        assert!(crawl_indicators(&status).is_empty());
+        assert_eq!(visible_order(&status), ["6", "3", "4", "5"]);
+        let html = render(
+            status,
+            "token",
+            None,
+            None,
+            None,
+            1_040,
+            store.dashboard_revision(),
+        );
+        assert_eq!(
+            html.matches("data-state=\"\" aria-label=\"\" hidden")
+                .count(),
+            ids.len()
+        );
+
+        let mut manual = CrawlPlan::Manual(store.manual_crawl()?.unwrap());
+        manual.batch_mut().started = true;
+        store.save_crawl(&manual, Some(2_000))?;
+        let indicators = crawl_indicators(&store.status(2_000)?);
+        assert_eq!(indicators[&6].label, "临时抓取 · 等待间隔");
+        assert_eq!(indicators[&3].state, "queued");
+        Ok(())
+    }
 
     #[test]
     fn artists_sort_by_active_concert_count_then_ascii_name() {
@@ -609,6 +810,8 @@ mod tests {
             request_pacing: Default::default(),
             plan: None,
             manual_crawl: None,
+            crawl_started_ms: None,
+            request_artist: None,
             artists: vec![
                 (1, None),
                 (
@@ -657,12 +860,12 @@ mod tests {
             last_sent_ms: None,
         };
         assert_eq!(
-            ordered_artist_names(&status),
+            ordered_artist_names(&status, 100),
             [
+                ("2".into(), None),
                 ("3".into(), Some("Zeta")),
                 ("5".into(), Some("alpha")),
                 ("1".into(), None),
-                ("2".into(), None),
                 ("4".into(), None),
             ]
         );

@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
     path::Path,
@@ -16,6 +18,7 @@ use crate::{
 
 const PLAN: TableDefinition<&str, &[u8]> = TableDefinition::new("plan");
 const PACING: TableDefinition<&str, i64> = TableDefinition::new("pacing");
+const CRAWL_REQUEST_ARTIST: &str = "crawl_request_artist";
 const ARTISTS: TableDefinition<u64, &[u8]> = TableDefinition::new("artists");
 const NOTIFICATIONS: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("notifications");
 const PENDING: TableDefinition<(u64, u64), ()> = TableDefinition::new("pending_notifications");
@@ -77,6 +80,11 @@ pub enum MetadataLookup {
     Concerts(u64),
 }
 
+pub enum RequestKind {
+    Crawl,
+    Metadata,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub schedule: Schedule,
@@ -134,6 +142,28 @@ pub struct Artist {
     pub concerts: Vec<Concert>,
 }
 
+pub struct WatchlistEntry<'a> {
+    pub id: u64,
+    pub artist: Option<&'a Artist>,
+    pub name: Option<&'a str>,
+    pub display_name: Cow<'a, str>,
+    pub concert_count: usize,
+}
+
+struct WatchedArtists {
+    artists: Vec<(u64, Option<Artist>)>,
+    profiles: HashMap<u64, ArtistProfile>,
+}
+
+impl WatchedArtists {
+    fn ordered_ids(&self, now_ms: i64) -> Vec<u64> {
+        order_artists(&self.artists, &self.profiles, now_ms)
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Notification {
     pub artist_id: u64,
@@ -149,6 +179,8 @@ pub struct Status {
     pub request_pacing: RequestPacing,
     pub plan: Option<Plan>,
     pub manual_crawl: Option<CrawlBatch>,
+    pub crawl_started_ms: Option<i64>,
+    pub request_artist: Option<u64>,
     pub artists: Vec<(u64, Option<Artist>)>,
     pub profiles: HashMap<u64, ArtistProfile>,
     pub avatars: HashMap<u64, String>,
@@ -157,6 +189,16 @@ pub struct Status {
     pub pending: usize,
     pub failed: usize,
     pub last_sent_ms: Option<i64>,
+}
+
+impl Status {
+    pub fn artist_name<'a>(&'a self, id: u64, artist: Option<&'a Artist>) -> Cow<'a, str> {
+        display_artist_name(id, artist_name(artist, self.profiles.get(&id)))
+    }
+
+    pub fn ordered_artists(&self, now_ms: i64) -> Vec<WatchlistEntry<'_>> {
+        order_artists(&self.artists, &self.profiles, now_ms)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -191,7 +233,8 @@ impl Store {
             .with_context(|| format!("打开数据库 {} 失败", path.display()))?;
         let txn = db.begin_write()?;
         txn.open_table(PLAN)?;
-        txn.open_table(PACING)?;
+        // A previous process's open request is still paced on recovery, but is no longer active.
+        txn.open_table(PACING)?.remove(CRAWL_REQUEST_ARTIST)?;
         txn.open_table(ARTISTS)?;
         txn.open_table(NOTIFICATIONS)?;
         txn.open_table(PENDING)?;
@@ -280,9 +323,14 @@ impl Store {
         Ok(())
     }
 
-    pub fn watchlist(&self) -> Result<Vec<u64>> {
+    pub fn watchlist(&self, now_ms: i64) -> Result<Vec<u64>> {
         let txn = self.db.begin_read()?;
-        watched_ids(&txn.open_table(WATCHLIST)?)
+        let watched = read_watched_artists(
+            &txn.open_table(WATCHLIST)?,
+            &txn.open_table(ARTISTS)?,
+            &txn.open_table(PROFILES)?,
+        )?;
+        Ok(watched.ordered_ids(now_ms))
     }
 
     pub fn is_watched(&self, id: u64) -> Result<bool> {
@@ -348,7 +396,7 @@ impl Store {
             .transpose()
     }
 
-    pub fn queue_manual_crawl(&self) -> Result<ManualCrawlRequest> {
+    pub fn queue_manual_crawl(&self, now_ms: i64) -> Result<ManualCrawlRequest> {
         let txn = self.db.begin_write()?;
         {
             let mut plans = txn.open_table(PLAN)?;
@@ -357,7 +405,12 @@ impl Store {
             {
                 return Ok(ManualCrawlRequest::AlreadyQueued);
             }
-            let artist_ids = watched_ids(&txn.open_table(WATCHLIST)?)?;
+            let watched = read_watched_artists(
+                &txn.open_table(WATCHLIST)?,
+                &txn.open_table(ARTISTS)?,
+                &txn.open_table(PROFILES)?,
+            )?;
+            let artist_ids = watched.ordered_ids(now_ms);
             if artist_ids.is_empty() {
                 return Ok(ManualCrawlRequest::EmptyWatchlist);
             }
@@ -372,9 +425,13 @@ impl Store {
         Ok(ManualCrawlRequest::Queued)
     }
 
-    pub fn save_crawl(&self, plan: &CrawlPlan) -> Result<()> {
+    pub fn save_crawl(&self, plan: &CrawlPlan, started_at_ms: Option<i64>) -> Result<()> {
         let txn = self.db.begin_write()?;
         write_crawl(&txn, plan)?;
+        if let Some(started_at_ms) = started_at_ms {
+            txn.open_table(PACING)?
+                .insert("crawl_started_ms", started_at_ms)?;
+        }
         txn.commit()?;
         self.publish_dashboard_change(false);
         Ok(())
@@ -394,24 +451,38 @@ impl Store {
         Ok(table.get("in_flight")?.is_some())
     }
 
-    pub fn begin_request(&self, artist_id: u64) -> Result<bool> {
+    pub fn begin_request(&self, artist_id: u64, kind: RequestKind) -> Result<bool> {
         let txn = self.db.begin_write()?;
         if txn.open_table(WATCHLIST)?.get(artist_id)?.is_none() {
             return Ok(false);
         }
-        txn.open_table(PACING)?.insert("in_flight", 1)?;
+        let crawl = matches!(kind, RequestKind::Crawl);
+        {
+            let mut pacing = txn.open_table(PACING)?;
+            pacing.insert("in_flight", 1)?;
+            if crawl {
+                pacing.insert(CRAWL_REQUEST_ARTIST, artist_id.cast_signed())?;
+            }
+        }
         txn.commit()?;
+        if crawl {
+            self.publish_dashboard_change(false);
+        }
         Ok(true)
     }
 
     pub fn finish_request(&self, next_request_ms: i64) -> Result<()> {
         let txn = self.db.begin_write()?;
-        {
+        let crawl = {
             let mut pacing = txn.open_table(PACING)?;
             pacing.remove("in_flight")?;
             pacing.insert("next_request_ms", next_request_ms)?;
-        }
+            pacing.remove(CRAWL_REQUEST_ARTIST)?.is_some()
+        };
         txn.commit()?;
+        if crawl {
+            self.publish_dashboard_change(false);
+        }
         Ok(())
     }
 
@@ -662,33 +733,26 @@ impl Store {
         let txn = self.db.begin_read()?;
         let settings = txn.open_table(SETTINGS)?;
         let watchlist = txn.open_table(WATCHLIST)?;
-        let ids = watched_ids(&watchlist)?;
+        let watched = read_watched_artists(
+            &watchlist,
+            &txn.open_table(ARTISTS)?,
+            &txn.open_table(PROFILES)?,
+        )?;
         let plans = txn.open_table(PLAN)?;
-        let artists = txn.open_table(ARTISTS)?;
         let notifications = txn.open_table(NOTIFICATIONS)?;
         let pending_table = txn.open_table(PENDING)?;
         let timing = txn.open_table(PACING)?;
-        let profile_table = txn.open_table(PROFILES)?;
         let images = txn.open_table(IMAGES)?;
-        let mut profiles = HashMap::new();
         let mut avatars = HashMap::new();
         let mut covers = HashMap::new();
         let venues = txn.open_table(VENUES)?;
         let mut locations = HashMap::new();
-        let mut snapshots = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(value) = profile_table.get(id)? {
-                profiles.insert(id, decode(value.value())?);
-            }
+        for &(id, ref artist) in &watched.artists {
             if let Some(value) = images.get(ImageKind::Artist.key(id))? {
                 let image: CachedImage = decode(value.value())?;
                 avatars.insert(id, image.file);
             }
-            let artist: Option<Artist> = artists
-                .get(id)?
-                .map(|value| decode(value.value()))
-                .transpose()?;
-            if let Some(artist) = &artist {
+            if let Some(artist) = artist {
                 for concert in artist
                     .concerts
                     .iter()
@@ -703,7 +767,6 @@ impl Store {
                     }
                 }
             }
-            snapshots.push((id, artist));
         }
 
         let mut pending = 0;
@@ -731,8 +794,12 @@ impl Store {
                 .get("manual")?
                 .map(|value| decode(value.value()))
                 .transpose()?,
-            artists: snapshots,
-            profiles,
+            crawl_started_ms: timing.get("crawl_started_ms")?.map(|value| value.value()),
+            request_artist: timing
+                .get(CRAWL_REQUEST_ARTIST)?
+                .map(|value| value.value().cast_unsigned()),
+            artists: watched.artists,
+            profiles: watched.profiles,
             avatars,
             covers,
             locations,
@@ -741,6 +808,80 @@ impl Store {
             last_sent_ms: timing.get("last_sent_ms")?.map(|value| value.value()),
         })
     }
+}
+
+fn read_watched_artists(
+    watchlist: &impl ReadableTable<u64, u64>,
+    artists: &impl ReadableTable<u64, &'static [u8]>,
+    profiles: &impl ReadableTable<u64, &'static [u8]>,
+) -> Result<WatchedArtists> {
+    let ids = watched_ids(watchlist)?;
+    let mut watched = WatchedArtists {
+        artists: Vec::with_capacity(ids.len()),
+        profiles: HashMap::new(),
+    };
+    for id in ids {
+        if let Some(value) = profiles.get(id)? {
+            watched.profiles.insert(id, decode(value.value())?);
+        }
+        let artist = artists
+            .get(id)?
+            .map(|value| decode(value.value()))
+            .transpose()?;
+        watched.artists.push((id, artist));
+    }
+    Ok(watched)
+}
+
+fn order_artists<'a>(
+    artists: &'a [(u64, Option<Artist>)],
+    profiles: &'a HashMap<u64, ArtistProfile>,
+    now_ms: i64,
+) -> Vec<WatchlistEntry<'a>> {
+    let mut ordered: Vec<_> = artists
+        .iter()
+        .map(|(id, artist)| {
+            let artist = artist.as_ref();
+            let name = artist_name(artist, profiles.get(id));
+            let concert_count = artist.map_or(0, |artist| {
+                artist
+                    .concerts
+                    .iter()
+                    .filter(|concert| concert.is_active(now_ms))
+                    .count()
+            });
+            WatchlistEntry {
+                id: *id,
+                artist,
+                name,
+                display_name: display_artist_name(*id, name),
+                concert_count,
+            }
+        })
+        .collect();
+    ordered.sort_by(|a, b| {
+        (Reverse(a.concert_count), &a.display_name)
+            .cmp(&(Reverse(b.concert_count), &b.display_name))
+    });
+    ordered
+}
+
+fn artist_name<'a>(
+    artist: Option<&'a Artist>,
+    profile: Option<&'a ArtistProfile>,
+) -> Option<&'a str> {
+    profile
+        .map(|profile| profile.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            artist
+                .and_then(|artist| artist.name.as_deref())
+                .filter(|name| !name.trim().is_empty())
+        })
+}
+
+fn display_artist_name(id: u64, name: Option<&str>) -> Cow<'_, str> {
+    name.map_or_else(|| Cow::Owned(format!("艺人 {id}")), Cow::Borrowed)
 }
 
 fn write_crawl(txn: &redb::WriteTransaction, plan: &CrawlPlan) -> Result<()> {
@@ -924,12 +1065,13 @@ mod tests {
             let mut notice = store.next_notification(1_000)?.context("missing notice")?;
             notice.sent_ms = Some(1_001);
             store.update_notification(&notice)?;
-            assert!(store.begin_request(id)?);
+            assert!(store.begin_request(id, RequestKind::Crawl)?);
         }
         let store = Store::open(&file, &[], Settings::default())?;
         assert_eq!(store.plan()?.context("missing plan")?.batch.cursor, 1);
         assert_eq!(store.next_request_ms()?, 62_000);
         assert!(store.request_in_flight()?);
+        assert!(store.status(1_000)?.request_artist.is_none());
         store.record_attempt(id, Err(anyhow::anyhow!("timeout")), 1_100, &plan)?;
         let mut snapshot = store.status(1_100)?;
         assert_eq!(
@@ -985,17 +1127,17 @@ mod tests {
             let store = Store::open(&file, &[], settings)?;
             store.save_plan(&daily)?;
             assert!(matches!(
-                store.queue_manual_crawl()?,
+                store.queue_manual_crawl(1_000)?,
                 ManualCrawlRequest::EmptyWatchlist
             ));
             store.add_artist(3)?;
             store.add_artist(4)?;
             assert!(matches!(
-                store.queue_manual_crawl()?,
+                store.queue_manual_crawl(1_000)?,
                 ManualCrawlRequest::Queued
             ));
             assert!(matches!(
-                store.queue_manual_crawl()?,
+                store.queue_manual_crawl(1_000)?,
                 ManualCrawlRequest::AlreadyQueued
             ));
             let mut batch = store.manual_crawl()?.context("missing manual crawl")?;
@@ -1023,7 +1165,7 @@ mod tests {
         );
         assert_eq!(store.settings()?, settings);
         assert!(matches!(
-            store.queue_manual_crawl()?,
+            store.queue_manual_crawl(1_100)?,
             ManualCrawlRequest::Queued
         ));
         Ok(())
@@ -1044,20 +1186,20 @@ mod tests {
         };
         {
             let store = Store::open(&file, &[747030, 6452, 747030], seed)?;
-            assert_eq!(store.watchlist()?, [747030, 6452]);
+            assert_eq!(store.watchlist(0)?, [6452, 747030]);
             assert_eq!(store.settings()?, seed);
             assert!(!store.add_artist(6452)?);
             assert!(store.add_artist(19)?);
-            assert_eq!(store.watchlist()?, [747030, 6452, 19]);
+            assert_eq!(store.watchlist(0)?, [19, 6452, 747030]);
             for id in [747030, 6452, 19] {
                 assert!(store.remove_artist(id)?);
-                assert!(!store.begin_request(id)?);
+                assert!(!store.begin_request(id, RequestKind::Crawl)?);
             }
             store.update_schedule(changed, None)?;
             store.set_wechat_enabled(false)?;
         }
         let store = Store::open(&file, &[747030, 6452], seed)?;
-        assert!(store.watchlist()?.is_empty());
+        assert!(store.watchlist(0)?.is_empty());
         assert!(store.status(0)?.artists.is_empty());
         assert_eq!(
             store.settings()?,

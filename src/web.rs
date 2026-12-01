@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use crate::{
     config::{RequestPacing, Schedule, parse_daily_start},
@@ -125,7 +126,22 @@ async fn media_status(
 async fn stream_media_status(app: App, mut socket: WebSocket) -> anyhow::Result<()> {
     let mut updates = app.store.dashboard_updates();
     let mut revision = *updates.borrow_and_update();
-    send_media_status(&app, &mut socket, revision, true).await?;
+    let (mut state, content) = read_media_status(&app, revision, true).await?;
+    let mut content = content.expect("initial media status includes content");
+    let mut initial = state.clone();
+    initial["content"] = content.clone();
+    let mut sent_revision = revision.state;
+    send_socket_message(
+        &mut socket,
+        Message::Text(
+            json!({
+                "type": "snapshot", "csrf": &*app.csrf, "revision": sent_revision, "state": initial,
+            })
+            .to_string()
+            .into(),
+        ),
+    )
+    .await?;
     let interval = Duration::from_secs(25);
     let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     let mut waiting_for_pong = false;
@@ -134,7 +150,21 @@ async fn stream_media_status(app: App, mut socket: WebSocket) -> anyhow::Result<
             changed = updates.changed() => {
                 changed?;
                 let latest = *updates.borrow_and_update();
-                send_media_status(&app, &mut socket, latest, revision.content != latest.content).await?;
+                let (next, next_content) = read_media_status(&app, latest, revision.content != latest.content).await?;
+                let mut changes = media_changes(&state, &next);
+                if let Some(next_content) = next_content {
+                    let content_changes = media_changes(&content, &next_content);
+                    if !content_changes.is_empty() {
+                        changes.insert("content".into(), Value::Object(content_changes));
+                    }
+                    content = next_content;
+                }
+                if !changes.is_empty() {
+                    let frame = json!({ "type": "delta", "base": sent_revision, "revision": latest.state, "changes": changes });
+                    send_socket_message(&mut socket, Message::Text(frame.to_string().into())).await?;
+                    sent_revision = latest.state;
+                }
+                state = next;
                 revision = latest;
             }
             _ = heartbeat.tick() => {
@@ -151,34 +181,99 @@ async fn stream_media_status(app: App, mut socket: WebSocket) -> anyhow::Result<
     }
 }
 
-async fn send_media_status(
+async fn read_media_status(
     app: &App,
-    socket: &mut WebSocket,
     revision: DashboardRevision,
     include_content: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Value, Option<Value>)> {
     let app = app.clone();
-    let body = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+    tokio::task::spawn_blocking(move || {
         let now = now_ms();
         let snapshot = app.store.status(now)?;
         let (manual_active, manual_label) = view::manual_crawl_status(&snapshot);
-        Ok(serde_json::json!({
-            "csrf": &*app.csrf,
-            "revision": revision.state,
+        let names = view::ordered_artist_names(&snapshot, now);
+        let watchlist_order: Vec<_> = names.iter().map(|(id, _)| id).collect();
+        let artist_names: Map<_, _> = names
+            .iter()
+            .filter_map(|(id, name)| name.map(|name| (id.clone(), Value::String(name.into()))))
+            .collect();
+        // False marks a known missing location. Null is reserved for deleting a key in a delta.
+        let locations: Map<_, _> = snapshot
+            .locations
+            .iter()
+            .map(|(id, point)| {
+                (
+                    id.to_string(),
+                    point.map_or(Value::Bool(false), |point| json!(point)),
+                )
+            })
+            .collect();
+        let content = include_content.then(|| json!(view::render_live_content(&snapshot, now)));
+        let state = json!({
             "content_revision": revision.content,
-            "content": include_content.then(|| view::render_live_content(&snapshot, now)),
             "artists": snapshot.avatars,
-            "artist_names": view::ordered_artist_names(&snapshot),
+            "artist_names": artist_names,
+            "watchlist_order": watchlist_order,
+            "crawl_indicators": view::crawl_indicators(&snapshot),
             "covers": snapshot.covers,
-            "locations": snapshot.locations,
+            "locations": locations,
             "plan": view::next_run_label(&snapshot, now),
             "manual": { "active": manual_active, "label": manual_label },
             "wechat": view::wechat_state(&snapshot, app.gateway_error.as_deref()),
-        })
-        .to_string())
+        });
+        Ok((state, content))
     })
-    .await??;
-    send_socket_message(socket, Message::Text(body.into())).await
+    .await?
+}
+
+fn media_changes(previous: &Value, next: &Value) -> Map<String, Value> {
+    let previous = previous.as_object().expect("dashboard state is an object");
+    let next = next.as_object().expect("dashboard state is an object");
+    let mut changes = Map::new();
+    for (key, value) in next {
+        let before = previous.get(key);
+        if before == Some(value) {
+            continue;
+        }
+        let change = match before {
+            Some(before) if before.is_object() && value.is_object() => {
+                Value::Object(media_changes(before, value))
+            }
+            _ => value.clone(),
+        };
+        changes.insert(key.clone(), change);
+    }
+    for key in previous.keys().filter(|key| !next.contains_key(*key)) {
+        changes.insert(key.clone(), Value::Null);
+    }
+    changes
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn media_delta_only_contains_changed_and_removed_entries() {
+        let before = json!({
+            "artist_names": { "1": "Alpha", "2": "Beta" },
+            "locations": { "10": { "lat": 30.0, "lon": 110.0 } },
+            "content": { "artist_tiles": { "1": "first", "2": "second", "3": "third" } },
+        });
+        let after = json!({
+            "artist_names": { "1": "Alpha", "2": "Beta" },
+            "locations": { "10": false },
+            "content": { "artist_tiles": { "1": "first", "2": "updated" } },
+        });
+        assert_eq!(
+            Value::Object(media_changes(&before, &after)),
+            json!({
+                "locations": { "10": false },
+                "content": { "artist_tiles": { "2": "updated", "3": null } },
+            })
+        );
+        assert!(media_changes(&after, &after).is_empty());
+    }
 }
 
 async fn send_socket_message(socket: &mut WebSocket, message: Message) -> anyhow::Result<()> {
@@ -401,7 +496,7 @@ async fn run_manual_crawl(State(app): State<App>, Form(form): Form<CsrfForm>) ->
     }
     let worker = app.scheduler.clone();
     save(&app, move |store| {
-        Ok(match store.queue_manual_crawl()? {
+        Ok(match store.queue_manual_crawl(now_ms())? {
             ManualCrawlRequest::Queued => {
                 worker.unpark();
                 "/?notice=schedule-run-queued#settings"

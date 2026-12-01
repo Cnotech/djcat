@@ -62,6 +62,7 @@ document.addEventListener('click', event => {
     return;
   }
   if (!event.target.closest('.artist-menu')) closeArtistMenu();
+  event.target.closest('[data-artist-crawl]')?.focus({ preventScroll: true });
 });
 
 document.addEventListener('keydown', event => {
@@ -87,6 +88,7 @@ let csrf = manualForm.elements.csrf.value;
 let stateRevision = Number(dashboard.dataset.revision);
 let contentRevision = Number(dashboard.dataset.contentRevision);
 let wechatDisabled = wechatToggle.disabled;
+let liveContent = null;
 
 function updateManualButton() {
   manualButton.disabled = manualForm.dataset.active === 'true' || manualForm.hasAttribute('aria-busy') ||
@@ -99,62 +101,154 @@ function applyManualState(active, label) {
   updateManualButton();
 }
 
-function applyArtistNames(entries = []) {
+function applyArtistNames(names) {
   const grid = watchlist.querySelector('.artist-grid');
-  if (!grid || !entries.length) return;
-  const names = new Map(entries);
-  const tiles = [...grid.children];
-  let renamed = false;
-  for (const tile of tiles) {
-    const name = names.get(tile.dataset.artistId);
-    if (!name) continue;
+  if (!grid) return;
+  for (const tile of grid.children) {
+    const id = tile.dataset.artistId;
+    const name = names[id] ?? '艺人 ' + id;
     if (tile.dataset.artistName === name) continue;
     tile.dataset.artistName = name;
     tile.querySelector('.artist-name').textContent = name;
     tile.querySelector('[data-artist-initial]').textContent = String.fromCodePoint(name.codePointAt(0));
     tile.querySelector('[data-artist-menu]').setAttribute('aria-label', name + '的更多操作');
-    renamed = true;
   }
   for (const label of document.querySelectorAll('[data-concert-artist-id]')) {
-    const name = names.get(label.dataset.concertArtistId);
-    if (name && label.textContent !== name) label.textContent = name;
+    const id = label.dataset.concertArtistId;
+    const name = names[id] ?? '艺人 ' + id;
+    if (label.textContent !== name) label.textContent = name;
   }
   const dialog = document.getElementById('remove-artist');
-  const removeName = names.get(dialog.dataset.artistId);
-  if (dialog.open && removeName) dialog.querySelector('[data-remove-name]').textContent = removeName;
-  if (!renamed) return;
+  if (dialog.open) {
+    const id = dialog.dataset.artistId;
+    dialog.querySelector('[data-remove-name]').textContent = names[id] ?? '艺人 ' + id;
+  }
+}
 
-  const ranks = new Map(entries.map(([id], index) => [id, index]));
-  const rank = tile => ranks.get(tile.dataset.artistId) ?? Number.MAX_SAFE_INTEGER;
-  tiles.sort((a, b) => Number(b.dataset.concertCount) - Number(a.dataset.concertCount) || rank(a) - rank(b));
+function applyWatchlistOrder(ids) {
+  orderCards(watchlist.querySelector('.artist-grid'), ids, 'artistId');
+}
+
+function orderCards(grid, ids, idKey) {
+  if (!grid) return;
+  const tiles = new Map(Array.from(grid.children, tile => [tile.dataset[idKey], tile]));
   const focused = grid.contains(document.activeElement) ? document.activeElement : null;
-  tiles.forEach((tile, index) => {
+  let index = 0;
+  for (const id of ids) {
+    const tile = tiles.get(id);
+    if (!tile) continue;
     if (grid.children[index] !== tile) grid.insertBefore(tile, grid.children[index]);
-  });
+    index++;
+  }
   if (focused && focused !== document.activeElement) focused.focus({ preventScroll: true });
 }
 
-function applyMediaStatus(status) {
+function applyCrawlIndicators(indicators = {}) {
+  for (const tile of watchlist.querySelectorAll('.artist-tile')) {
+    const dot = tile.querySelector('[data-artist-crawl]');
+    const indicator = indicators[tile.dataset.artistId];
+    dot.hidden = !indicator;
+    if (indicator) {
+      dot.dataset.state = indicator.state;
+      dot.setAttribute('aria-label', indicator.label);
+      dot.firstElementChild.textContent = indicator.label;
+    }
+  }
+}
+
+function fragmentNode(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return template.content.firstElementChild;
+}
+
+function syncCardGrid(parent, gridClass, tag, idKey, cards, previous, emptyMarkup) {
+  let grid = parent.querySelector('.' + gridClass);
+  const empty = parent.querySelector('.empty');
+  const entries = Object.entries(cards);
+  if (!entries.length) {
+    if (openArtist && grid?.contains(openArtist)) closeArtistMenu();
+    grid?.remove();
+    const placeholder = fragmentNode(emptyMarkup);
+    if (!empty?.isEqualNode(placeholder)) {
+      empty?.remove();
+      parent.append(placeholder);
+    }
+    return null;
+  }
+  empty?.remove();
+  if (!grid) {
+    grid = document.createElement(tag);
+    grid.className = gridClass;
+    parent.append(grid);
+  }
+  const nodes = new Map(Array.from(grid.children, node => [node.dataset[idKey], node]));
+  for (const [id, node] of nodes) {
+    if (Object.hasOwn(cards, id)) continue;
+    if (node === openArtist) closeArtistMenu();
+    node.remove();
+  }
+  for (const [id, html] of entries) {
+    const current = nodes.get(id);
+    if (current && previous?.[id] === html) continue;
+    const node = fragmentNode(html);
+    if (current?.isEqualNode(node)) continue;
+    if (current === openArtist) closeArtistMenu();
+    if (current) current.replaceWith(node);
+    else grid.append(node);
+    trackPictures(node);
+  }
+  return grid;
+}
+
+function applyLiveContent(content) {
+  const total = Object.keys(content.artist_tiles).length;
+  document.querySelector('.artist-total').textContent = total + ' 位';
+  if (liveContent?.event_count !== content.event_count) {
+    document.querySelector('[data-event-count]').textContent = content.event_count;
+  }
+  if (liveContent?.warning !== content.warning) {
+    document.querySelector('[data-crawl-status]').innerHTML = content.warning;
+  }
+  if (liveContent?.artist_tiles !== content.artist_tiles || liveContent?.empty_watchlist !== content.empty_watchlist) {
+    syncCardGrid(watchlist.querySelector('[data-watchlist-artists]'), 'artist-grid', 'ul', 'artistId',
+      content.artist_tiles, liveContent?.artist_tiles, content.empty_watchlist);
+  }
+  if (liveContent?.concerts === content.concerts && liveContent?.concert_order === content.concert_order &&
+      liveContent?.empty_events === content.empty_events) return false;
+  const feed = document.querySelector('.event-feed');
+  const scroll = feed.querySelector('.concert-grid')?.scrollTop ?? 0;
+  const grid = syncCardGrid(feed, 'concert-grid', 'div', 'concertId', content.concerts, liveContent?.concerts, content.empty_events);
+  orderCards(grid, content.concert_order, 'concertId');
+  if (grid) grid.scrollTop = scroll;
+  return true;
+}
+
+function applyMediaStatus(status, snapshot) {
   if (status.csrf !== csrf) {
     csrf = status.csrf;
     stateRevision = -1;
     contentRevision = -1;
+    liveContent = null;
     for (const field of document.querySelectorAll('form[data-dashboard-form] input[name="csrf"]')) {
       field.value = csrf;
     }
   }
   if (status.revision < stateRevision) return;
-  const replaceContent = status.content !== null && status.content_revision > contentRevision;
-  if (replaceContent) {
-    applyDashboardContent(new DOMParser().parseFromString(status.content, 'text/html'));
+  let locationsChanged = false;
+  if (status.content_revision > contentRevision ||
+      (status.content_revision === contentRevision && (snapshot || !liveContent))) {
+    locationsChanged = applyLiveContent(status.content);
     contentRevision = status.content_revision;
   }
+  liveContent = status.content;
   applyManualState(status.manual.active, status.manual.label);
   applyWechatState(status.wechat);
   for (const label of planLabels) label.textContent = status.plan;
   applyArtistNames(status.artist_names);
+  applyWatchlistOrder(status.watchlist_order);
+  applyCrawlIndicators(status.crawl_indicators);
 
-  let locationsChanged = replaceContent;
   for (const concert of document.querySelectorAll('[data-concert-id]')) {
     const id = concert.dataset.concertId;
     if (!Object.hasOwn(status.locations, id)) continue;
@@ -293,11 +387,18 @@ function applyDashboardPage(page) {
   if (savedContentRevision > contentRevision) {
     applyDashboardContent(page);
     contentRevision = savedContentRevision;
+    liveContent = null;
     document.dispatchEvent(new Event('djcat:venues'));
   }
+  applyWatchlistOrder(Array.from(page.querySelectorAll('#watchlist .artist-tile'), tile => tile.dataset.artistId));
   const plan = page.querySelector('[data-plan-status]').textContent;
   for (const label of planLabels) label.textContent = plan;
   applyManualState(savedManual.dataset.active === 'true', page.querySelector('[data-manual-status]').textContent);
+  const visibleDots = page.querySelectorAll('[data-artist-crawl]:not([hidden])');
+  applyCrawlIndicators(Object.fromEntries(Array.from(visibleDots, dot => [
+    dot.closest('[data-artist-id]').dataset.artistId,
+    { state: dot.dataset.state, label: dot.getAttribute('aria-label') },
+  ])));
   const savedToggle = page.querySelector('.wechat-switch');
   applyWechatState({
     enabled: savedToggle.getAttribute('aria-checked') === 'true',
@@ -386,19 +487,45 @@ document.addEventListener('submit', async event => {
 
 let reconnectDelay = 500;
 
+function mergeMediaState(previous, changes) {
+  const state = { ...previous };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) delete state[key];
+    else if (typeof value === 'object' && !Array.isArray(value)) {
+      const prior = state[key];
+      state[key] = mergeMediaState(prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}, value);
+    } else state[key] = value;
+  }
+  return state;
+}
+
 function connectMediaStatus() {
   const endpoint = new URL('/media-status', location.href);
   endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(endpoint);
+  let state;
+  let revision;
+  let connectionCsrf;
   socket.addEventListener('message', event => {
     try {
-      applyMediaStatus(JSON.parse(event.data));
+      const frame = JSON.parse(event.data);
+      if (frame.type === 'snapshot') {
+        state = frame.state;
+        connectionCsrf = frame.csrf;
+      } else if (frame.type === 'delta' && state && frame.base === revision && frame.revision > revision) {
+        state = mergeMediaState(state, frame.changes);
+      } else {
+        throw new Error('Media status requires a fresh snapshot');
+      }
+      revision = frame.revision;
+      applyMediaStatus({ ...state, csrf: connectionCsrf, revision }, frame.type === 'snapshot');
       reconnectDelay = 500;
     } catch {
       socket.close();
     }
   });
   socket.addEventListener('close', () => {
+    applyCrawlIndicators();
     setTimeout(connectMediaStatus, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 10000);
   });

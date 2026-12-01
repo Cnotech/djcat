@@ -10,7 +10,7 @@ use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use crate::{
     concerts::Client,
     config::Schedule,
-    store::{CrawlBatch, CrawlPlan, MetadataLookup, Plan, Store},
+    store::{CrawlBatch, CrawlPlan, MetadataLookup, Plan, RequestKind, Store},
 };
 
 pub fn run(store: Arc<Store>) -> Result<()> {
@@ -60,7 +60,7 @@ pub fn run(store: Arc<Store>) -> Result<()> {
             {
                 continue;
             }
-            plan.batch.artist_ids = store.watchlist()?;
+            plan.batch.artist_ids = store.watchlist(now_ms())?;
             if plan.batch.artist_ids.is_empty() {
                 thread::park_timeout(Duration::from_secs(60));
                 continue;
@@ -79,7 +79,7 @@ fn run_batch(
     let batch = plan.batch_mut();
     if !batch.started {
         batch.started = true;
-        store.save_crawl(&plan)?;
+        store.save_crawl(&plan, Some(now_ms()))?;
     }
     loop {
         let batch = plan.batch_mut();
@@ -88,14 +88,14 @@ fn run_batch(
         };
         batch.cursor += 1;
         if !store.is_watched(artist_id)? {
-            store.save_crawl(&plan)?;
+            store.save_crawl(&plan, None)?;
             continue;
         }
         let result = client.fetch(artist_id, |request| {
             paced_request(store, artist_id, next_request, request)
         })?;
         if !store.is_watched(artist_id)? {
-            store.save_crawl(&plan)?;
+            store.save_crawl(&plan, None)?;
             continue;
         }
         match &result {
@@ -119,14 +119,18 @@ fn refresh_metadata(
 ) -> Result<()> {
     match lookup {
         MetadataLookup::Artist(id) => {
-            let result = paced_once(store, id, next, &mut || client.profile(id))?;
+            let result = paced_once(store, id, next, RequestKind::Metadata, &mut || {
+                client.profile(id)
+            })?;
             if let Err(error) = &result {
                 eprintln!("艺人 {id} 的头像资料查询失败：{error:#}");
             }
             store.record_profile(id, result.as_ref().ok(), now_ms())
         }
         MetadataLookup::Concerts(id) => {
-            let result = client.fetch(id, |request| paced_once(store, id, next, request))?;
+            let result = client.fetch(id, |request| {
+                paced_once(store, id, next, RequestKind::Metadata, request)
+            })?;
             if let Err(error) = &result {
                 eprintln!("艺人 {id} 的演出附加信息查询失败：{error:#}");
             }
@@ -185,7 +189,7 @@ fn paced_request<T>(
     request: &mut dyn FnMut() -> Result<T>,
 ) -> Result<Result<T>> {
     for attempt in 0..2 {
-        let result = paced_once(store, artist_id, next_request, request)?;
+        let result = paced_once(store, artist_id, next_request, RequestKind::Crawl, request)?;
         if result.is_ok() || attempt == 1 || !store.is_watched(artist_id)? {
             return Ok(result);
         }
@@ -197,11 +201,12 @@ fn paced_once<T>(
     store: &Store,
     artist_id: u64,
     next_request: &mut Instant,
+    kind: RequestKind,
     request: &mut dyn FnMut() -> Result<T>,
 ) -> Result<Result<T>> {
     thread::sleep(next_request.saturating_duration_since(Instant::now()));
     wait_until(store.next_request_ms()?);
-    if !store.begin_request(artist_id)? {
+    if !store.begin_request(artist_id, kind)? {
         return Ok(Err(anyhow::anyhow!("艺人已从监控列表移除")));
     }
     let result = request();
