@@ -280,11 +280,105 @@ function applyMediaStatus(status, snapshot) {
   stateRevision = status.revision;
 }
 
+const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'always' });
+const dayMs = 86400000;
+const concertTimeUnits = [
+  ['year', 365 * dayMs], ['month', 30 * dayMs], ['day', dayMs],
+  ['hour', 3600000], ['minute', 60000],
+];
+
+function updateConcertTimes() {
+  const now = Date.now();
+  for (const card of document.querySelectorAll('[data-start-ms]')) {
+    const remaining = Number(card.dataset.startMs) - now;
+    let label;
+    if (remaining <= 0) {
+      label = card.hasAttribute('data-end-ms')
+        ? (Number(card.dataset.endMs) > now ? '进行中' : '已结束')
+        : '已开始';
+    } else {
+      const unit = concertTimeUnits.find(([, duration]) => remaining >= duration);
+      label = unit ? relativeTime.format(Math.floor(remaining / unit[1]), unit[0]) : '即将开始';
+    }
+    const relative = card.querySelector('[data-concert-relative]');
+    if (relative.textContent !== label) relative.textContent = label;
+  }
+}
+
+document.addEventListener('djcat:venues', updateConcertTimes);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) updateConcertTimes(); });
+setInterval(() => { if (!document.hidden) updateConcertTimes(); }, 30000);
+updateConcertTimes();
+
+const posterPalettes = new Map();
+
+function samplePosterPalette(picture) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 24;
+  const context = canvas.getContext('2d');
+  if (!context) return null;
+  context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  const buckets = new Map();
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128) continue;
+    const red = pixels[i], green = pixels[i + 1], blue = pixels[i + 2];
+    const brightest = Math.max(red, green, blue);
+    const darkest = Math.min(red, green, blue);
+    const weight = (1 + (brightest - darkest) / 80) * (brightest < 25 || darkest > 235 ? .22 : 1);
+    const key = (red >> 5) * 64 + (green >> 5) * 8 + (blue >> 5);
+    if (!buckets.has(key)) buckets.set(key, { red: 0, green: 0, blue: 0, weight: 0 });
+    const bucket = buckets.get(key);
+    bucket.red += red * weight;
+    bucket.green += green * weight;
+    bucket.blue += blue * weight;
+    bucket.weight += weight;
+  }
+  const colors = [...buckets.values()].sort((a, b) => b.weight - a.weight)
+    .map(bucket => [bucket.red, bucket.green, bucket.blue].map(value => value / bucket.weight));
+  const dominant = colors[0];
+  if (!dominant) return null;
+  const accent = colors.find(color => color.reduce((distance, value, index) => distance + Math.abs(value - dominant[index]), 0) > 96) || dominant;
+  const tone = (color, limit) => {
+    const scale = limit / Math.max(limit, ...color);
+    return color.map(value => Math.round(8 + value * scale)).join(' ');
+  };
+  return [tone(dominant, 55), tone(accent, 127)];
+}
+
+function themePoster(picture, card) {
+  if (!picture.naturalWidth) return;
+  const source = picture.currentSrc || picture.src;
+  try {
+    if (new URL(source, location.href).origin !== location.origin) return;
+    if (!posterPalettes.has(source)) posterPalettes.set(source, samplePosterPalette(picture));
+    const palette = posterPalettes.get(source);
+    if (!palette) return;
+    card.style.setProperty('--cover-tone', palette[0]);
+    card.style.setProperty('--cover-light', palette[1]);
+  } catch {
+    // Keep the default gradient if the cached image cannot be sampled.
+  }
+}
+
 function trackPictures(root) {
   for (const picture of root.querySelectorAll('img[data-image-kind]')) {
-    if (picture.complete && picture.naturalWidth === 0) picture.hidden = true;
-    picture.addEventListener('load', () => { picture.hidden = false; });
-    picture.addEventListener('error', () => { picture.hidden = true; });
+    const card = picture.dataset.imageKind === 'cover' ? picture.closest('.concert-card') : null;
+    const loaded = () => {
+      picture.hidden = false;
+      if (card) themePoster(picture, card);
+    };
+    const failed = () => {
+      picture.hidden = true;
+      card?.style.removeProperty('--cover-tone');
+      card?.style.removeProperty('--cover-light');
+    };
+    picture.addEventListener('load', loaded);
+    picture.addEventListener('error', failed);
+    if (picture.complete) {
+      if (picture.naturalWidth) loaded();
+      else failed();
+    }
   }
 }
 trackPictures(document);

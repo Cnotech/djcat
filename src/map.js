@@ -212,20 +212,24 @@
     for (const card of group) {
       const section = document.createElement('section');
       const title = document.createElement('h3');
-      title.textContent = card.querySelector('h2').textContent;
+      title.textContent = card.querySelector('[data-concert-title]').textContent;
       section.append(title);
       for (const selector of ['[data-event-time]', '[data-event-venue]']) {
         const line = document.createElement('p');
         line.textContent = card.querySelector(selector).textContent;
         section.append(line);
       }
-      if (position) {
+      const timing = [position && distanceLabel(position, venue), card.querySelector('[data-concert-relative]').textContent].filter(Boolean).join(' · ');
+      if (timing) {
         const line = document.createElement('p');
-        line.textContent = distanceLabel(position, venue);
+        line.textContent = timing;
         section.append(line);
       }
-      const detail = card.querySelector('.concert-link').cloneNode(true);
-      detail.className = '';
+      const detail = document.createElement('a');
+      detail.href = card.href;
+      detail.target = card.target;
+      detail.rel = card.rel;
+      detail.textContent = '打开网易云';
       section.append(detail);
       content.append(section);
     }
@@ -251,7 +255,7 @@
         className: 'map-venue-marker', iconSize: [28, 28], iconAnchor: [14, 14],
         popupAnchor: [0, -13], html: String(group.length),
       });
-      const title = group[0].querySelector('h2').textContent;
+      const title = group[0].querySelector('[data-concert-title]').textContent;
       const marker = L.marker([venue.lat, venue.lon], { icon: pin, title }).addTo(venueMarkers);
       marker.getElement()?.setAttribute('aria-label', group.length === 1 ? title : title + '等 ' + group.length + ' 场演出');
       marker.bindPopup(() => popupContent(group, venue), { maxHeight: 260 });

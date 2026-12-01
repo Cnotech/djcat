@@ -109,14 +109,14 @@ fn recent_events(status: &Status, now: i64) -> (Vec<(u64, &Concert)>, String, St
     (events, warning, empty)
 }
 
-fn render_event(html: &mut String, status: &Status, artist_id: u64, concert: &Concert, now: i64) {
+fn render_event(html: &mut String, status: &Status, artist_id: u64, concert: &Concert) {
     let artist = status
         .artists
         .iter()
         .find(|(id, _)| *id == artist_id)
         .and_then(|(_, artist)| artist.as_ref());
     let name = status.artist_name(artist_id, artist);
-    render_concert(html, status, concert, artist_id, &name, now);
+    render_concert(html, status, concert, artist_id, &name);
 }
 
 const EMPTY_WATCHLIST: &str = r#"<p class="empty">你的监控列表是空的。</p>"#;
@@ -142,7 +142,7 @@ pub(super) fn render_live_content(status: &Status, now: i64) -> LiveContent {
         .iter()
         .map(|(artist_id, event)| {
             let mut html = String::new();
-            render_event(&mut html, status, *artist_id, event, now);
+            render_event(&mut html, status, *artist_id, event);
             (event.id, html)
         })
         .collect();
@@ -186,7 +186,7 @@ fn render_home(html: &mut String, status: &Status, map: &str, notice: Option<&st
     } else {
         html.push_str(r#"<div class="concert-grid">"#);
         for (artist_id, concert) in events {
-            render_event(html, status, artist_id, concert, now);
+            render_event(html, status, artist_id, concert);
         }
         html.push_str("</div>");
     }
@@ -276,8 +276,8 @@ fn render_concert(
     concert: &Concert,
     artist_id: u64,
     artist: &str,
-    now: i64,
 ) {
+    let id = concert.id;
     let title = escape(&concert.title);
     let artist = escape(artist);
     let address = escape(concert.address.as_deref().unwrap_or("场馆待公布"));
@@ -286,9 +286,12 @@ fn render_concert(
     let url = escape(&concert.detail_url());
     let _ = write!(
         html,
-        r#"<article class="concert-card" data-concert-id="{}""#,
-        concert.id
+        r#"<a class="concert-card" href="{url}" target="_blank" rel="noopener" aria-labelledby="concert-title-{id}" aria-describedby="concert-meta-{id} concert-timing-{id} concert-open-{id}" data-concert-id="{id}" data-start-ms="{}""#,
+        concert.start_ms
     );
+    if let Some(end) = concert.end_ms.filter(|&end| end >= concert.start_ms) {
+        let _ = write!(html, r#" data-end-ms="{end}""#);
+    }
     if let Some(location) = status.locations.get(&concert.id) {
         html.push_str(" data-location-known");
         if let Some(point) = location {
@@ -309,14 +312,10 @@ fn render_concert(
     let _ = write!(
         html,
         r#"</div><div class="concert-info">
-<p class="concert-artist" data-concert-artist-id="{artist_id}">{artist}</p><h2>{title}</h2><div class="concert-meta"><p class="event-time" data-event-time>{time}</p><p data-event-venue>{address}</p></div><p class="concert-distance" data-concert-distance hidden></p>"#
-    );
-    if concert.start_ms <= now {
-        html.push_str(r#"<span class="live">进行中</span>"#);
-    }
-    let _ = write!(
-        html,
-        r#"<a class="concert-link" href="{url}">查看演出详情</a></div></article>"#
+<p class="concert-artist" data-concert-artist-id="{artist_id}">{artist}</p><h3 id="concert-title-{id}" data-concert-title>{title}</h3>
+<div class="concert-meta" id="concert-meta-{id}"><p class="event-time" data-event-time>{time}</p><p data-event-venue>{address}</p></div>
+<p class="concert-timing" id="concert-timing-{id}"><span class="concert-distance" data-concert-distance hidden></span><span class="concert-relative" data-concert-relative></span></p>
+<span class="sr-only" id="concert-open-{id}">在新标签页打开网易云</span></div><span class="concert-arrow" aria-hidden="true">↗</span></a>"#
     );
 }
 
@@ -889,6 +888,10 @@ mod tests {
         assert!(html.contains("aria-hidden=\"true\">2</span>"));
         assert!(html.contains(r#"data-concert-artist-id="3">Zeta</p>"#));
         assert_eq!(html.matches("class=\"concert-card\"").count(), 4);
+        assert!(html.contains(r#"<a class="concert-card" href="https://music.163.com/show/m/detail/21" target="_blank" rel="noopener""#));
+        assert!(html.contains(r#"data-concert-id="21" data-start-ms="300""#));
+        assert_eq!(html.matches("data-concert-relative").count(), 4);
+        assert!(!html.contains("查看演出详情"));
         assert!(!html.contains("/detail/41"));
     }
 }
