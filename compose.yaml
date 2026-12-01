@@ -11,6 +11,7 @@ services:
       WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
       WECOM_AGENT_SECRET: ${WECOM_AGENT_SECRET:-}
       WECOM_TO_USER: ${WECOM_TO_USER:-}
+      TIANDITU_WEB_KEY: ${TIANDITU_WEB_KEY:-}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

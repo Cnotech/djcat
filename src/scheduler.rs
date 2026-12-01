@@ -10,7 +10,7 @@ use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use crate::{
     concerts::Client,
     config::Schedule,
-    store::{ImageKind, Plan, Store},
+    store::{MetadataLookup, Plan, Store},
 };
 
 pub fn run(store: Arc<Store>) -> Result<()> {
@@ -35,9 +35,9 @@ pub fn run(store: Arc<Store>) -> Result<()> {
             // Keep the daily crawl ahead of opportunistic image source lookups.
             if remaining > 180_000 {
                 if wait == 0
-                    && let Some((kind, id)) = store.next_image_source_lookup(now_ms())?
+                    && let Some(lookup) = store.next_metadata_lookup(now_ms())?
                 {
-                    refresh_image_source(&client, &store, kind, id, &mut next_request)?;
+                    refresh_metadata(&client, &store, lookup, &mut next_request)?;
                     continue;
                 }
                 if wait > 0 {
@@ -88,27 +88,26 @@ pub fn run(store: Arc<Store>) -> Result<()> {
     }
 }
 
-fn refresh_image_source(
+fn refresh_metadata(
     client: &Client,
     store: &Store,
-    kind: ImageKind,
-    id: u64,
+    lookup: MetadataLookup,
     next: &mut Instant,
 ) -> Result<()> {
-    match kind {
-        ImageKind::Artist => {
+    match lookup {
+        MetadataLookup::Artist(id) => {
             let result = paced_once(store, id, next, &mut || client.profile(id))?;
             if let Err(error) = &result {
                 eprintln!("艺人 {id} 的头像资料查询失败：{error:#}");
             }
             store.record_profile(id, result.as_ref().ok(), now_ms())
         }
-        ImageKind::Cover => {
+        MetadataLookup::Concerts(id) => {
             let result = client.fetch(id, |request| paced_once(store, id, next, request))?;
             if let Err(error) = &result {
-                eprintln!("艺人 {id} 的演出封面查询失败：{error:#}");
+                eprintln!("艺人 {id} 的演出附加信息查询失败：{error:#}");
             }
-            store.record_cover_lookup(id, result.as_deref().unwrap_or_default(), now_ms())
+            store.record_concert_lookup(id, result.as_deref().unwrap_or_default(), now_ms())
         }
     }
 }

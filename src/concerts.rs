@@ -23,6 +23,39 @@ pub struct Listing {
     #[serde(flatten)]
     pub concert: Concert,
     pub cover: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_location")]
+    pub location: Option<VenueLocation>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct VenueLocation {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+fn deserialize_location<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<VenueLocation>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let number = |field| {
+        value
+            .get(field)
+            .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
+    };
+    let location = match (number("lat"), number("lon")) {
+        (Some(lat), Some(lon))
+            if (-90.0..=90.0).contains(&lat)
+                && (-180.0..=180.0).contains(&lon)
+                && (lat != 0.0 || lon != 0.0) =>
+        {
+            Some(VenueLocation { lat, lon })
+        }
+        _ => None,
+    };
+    Ok(location)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

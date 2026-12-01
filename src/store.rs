@@ -9,7 +9,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    concerts::{ArtistProfile, Concert, Listing},
+    concerts::{ArtistProfile, Concert, Listing, VenueLocation},
     config::Schedule,
 };
 
@@ -25,6 +25,8 @@ const PROFILES: TableDefinition<u64, &[u8]> = TableDefinition::new("artist_profi
 const COVERS: TableDefinition<u64, Option<&str>> = TableDefinition::new("concert_covers");
 const IMAGE_CHECKS: TableDefinition<(u8, u64), i64> = TableDefinition::new("image_source_checks");
 const IMAGES: TableDefinition<(u8, u64), &[u8]> = TableDefinition::new("cached_images");
+const VENUES: TableDefinition<u64, &[u8]> = TableDefinition::new("concert_locations");
+const VENUE_CHECKS: TableDefinition<u64, i64> = TableDefinition::new("location_source_checks");
 const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -66,6 +68,11 @@ pub struct ImageTask {
     pub id: u64,
     pub source: String,
     pub cached: Option<CachedImage>,
+}
+
+pub enum MetadataLookup {
+    Artist(u64),
+    Concerts(u64),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -110,6 +117,7 @@ pub struct Status {
     pub profiles: HashMap<u64, ArtistProfile>,
     pub avatars: HashMap<u64, String>,
     pub covers: HashMap<u64, String>,
+    pub locations: HashMap<u64, Option<VenueLocation>>,
     pub pending: usize,
     pub failed: usize,
     pub last_sent_ms: Option<i64>,
@@ -148,6 +156,8 @@ impl Store {
         txn.open_table(COVERS)?;
         txn.open_table(IMAGE_CHECKS)?;
         txn.open_table(IMAGES)?;
+        txn.open_table(VENUES)?;
+        txn.open_table(VENUE_CHECKS)?;
         {
             let mut settings = txn.open_table(SETTINGS)?;
             let mut watchlist = txn.open_table(WATCHLIST)?;
@@ -300,9 +310,7 @@ impl Store {
             artist.last_attempt_ms = now_ms;
             match result {
                 Ok(listings) => {
-                    save_covers(&mut txn.open_table(COVERS)?, &listings)?;
-                    txn.open_table(IMAGE_CHECKS)?
-                        .insert(ImageKind::Cover.key(artist_id), now_ms)?;
+                    save_concert_metadata(&txn, artist_id, &listings, now_ms)?;
                     let concerts: Vec<_> = listings
                         .into_iter()
                         .map(|listing| listing.concert)
@@ -343,19 +351,24 @@ impl Store {
         Ok(())
     }
 
-    pub fn next_image_source_lookup(&self, now: i64) -> Result<Option<(ImageKind, u64)>> {
+    pub fn next_metadata_lookup(&self, now: i64) -> Result<Option<MetadataLookup>> {
         let txn = self.db.begin_read()?;
         let ids = watched_ids(&txn.open_table(WATCHLIST)?)?;
         let profiles = txn.open_table(PROFILES)?;
         let artists = txn.open_table(ARTISTS)?;
         let covers = txn.open_table(COVERS)?;
         let checks = txn.open_table(IMAGE_CHECKS)?;
+        let venue_checks = txn.open_table(VENUE_CHECKS)?;
+        let venues = txn.open_table(VENUES)?;
         for id in ids {
-            // Older snapshots contain the show ID but did not persist the cover URL.
-            let cover_checked = checks
+            // Older snapshots may lack newly supported metadata for saved shows.
+            let cover_due = checks
                 .get(ImageKind::Cover.key(id))?
-                .map(|value| value.value());
-            if cover_checked.is_none_or(|last| now.saturating_sub(last) >= DAY_MS)
+                .is_none_or(|last| now.saturating_sub(last.value()) >= DAY_MS);
+            let venue_due = venue_checks
+                .get(id)?
+                .is_none_or(|last| now.saturating_sub(last.value()) >= DAY_MS);
+            if (cover_due || venue_due)
                 && let Some(value) = artists.get(id)?
             {
                 let artist: Artist = decode(value.value())?;
@@ -364,8 +377,10 @@ impl Store {
                     .iter()
                     .filter(|concert| concert.is_active(now))
                 {
-                    if covers.get(concert.id)?.is_none() {
-                        return Ok(Some((ImageKind::Cover, id)));
+                    if (cover_due && covers.get(concert.id)?.is_none())
+                        || (venue_due && venues.get(concert.id)?.is_none())
+                    {
+                        return Ok(Some(MetadataLookup::Concerts(id)));
                     }
                 }
             }
@@ -378,7 +393,7 @@ impl Store {
                 DAY_MS
             };
             if last_profile.is_none_or(|last| now.saturating_sub(last) >= interval) {
-                return Ok(Some((ImageKind::Artist, id)));
+                return Ok(Some(MetadataLookup::Artist(id)));
             }
         }
         Ok(None)
@@ -396,11 +411,9 @@ impl Store {
         Ok(())
     }
 
-    pub fn record_cover_lookup(&self, id: u64, listings: &[Listing], now: i64) -> Result<()> {
+    pub fn record_concert_lookup(&self, id: u64, listings: &[Listing], now: i64) -> Result<()> {
         let txn = self.db.begin_write()?;
-        save_covers(&mut txn.open_table(COVERS)?, listings)?;
-        txn.open_table(IMAGE_CHECKS)?
-            .insert(ImageKind::Cover.key(id), now)?;
+        save_concert_metadata(&txn, id, listings, now)?;
         txn.commit()?;
         Ok(())
     }
@@ -527,6 +540,8 @@ impl Store {
         let mut profiles = HashMap::new();
         let mut avatars = HashMap::new();
         let mut covers = HashMap::new();
+        let venues = txn.open_table(VENUES)?;
+        let mut locations = HashMap::new();
         let mut snapshots = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(value) = profile_table.get(id)? {
@@ -549,6 +564,9 @@ impl Store {
                     if let Some(value) = images.get(ImageKind::Cover.key(concert.id))? {
                         let image: CachedImage = decode(value.value())?;
                         covers.insert(concert.id, image.file);
+                    }
+                    if let Some(value) = venues.get(concert.id)? {
+                        locations.insert(concert.id, decode(value.value())?);
                     }
                 }
             }
@@ -579,6 +597,7 @@ impl Store {
             profiles,
             avatars,
             covers,
+            locations,
             pending,
             failed,
             last_sent_ms: timing.get("last_sent_ms")?.map(|value| value.value()),
@@ -586,17 +605,28 @@ impl Store {
     }
 }
 
-fn save_covers(
-    table: &mut redb::Table<'_, u64, Option<&'static str>>,
+fn save_concert_metadata(
+    txn: &redb::WriteTransaction,
+    artist_id: u64,
     listings: &[Listing],
+    now: i64,
 ) -> Result<()> {
+    let mut covers = txn.open_table(COVERS)?;
+    let mut venues = txn.open_table(VENUES)?;
     for listing in listings {
+        let id = listing.concert.id;
         if let Some(source) = listing.cover.as_deref().filter(|url| !url.is_empty()) {
-            table.insert(listing.concert.id, Some(source))?;
-        } else if table.get(listing.concert.id)?.is_none() {
-            table.insert(listing.concert.id, None::<&str>)?;
+            covers.insert(id, Some(source))?;
+        } else if covers.get(id)?.is_none() {
+            covers.insert(id, None::<&str>)?;
+        }
+        if listing.location.is_some() || venues.get(id)?.is_none() {
+            venues.insert(id, encode(&listing.location)?.as_slice())?;
         }
     }
+    txn.open_table(IMAGE_CHECKS)?
+        .insert(ImageKind::Cover.key(artist_id), now)?;
+    txn.open_table(VENUE_CHECKS)?.insert(artist_id, now)?;
     Ok(())
 }
 
@@ -680,6 +710,10 @@ mod tests {
                 Ok(vec![Listing {
                     concert: concert.clone(),
                     cover: None,
+                    location: Some(VenueLocation {
+                        lat: 32.04,
+                        lon: 118.80,
+                    }),
                 }]),
                 1_000,
                 &plan,
@@ -695,6 +729,13 @@ mod tests {
         assert!(store.request_in_flight()?);
         store.record_attempt(id, Err(anyhow::anyhow!("timeout")), 1_100, &plan)?;
         let mut snapshot = store.status(1_100)?;
+        assert_eq!(
+            snapshot.locations[&concert.id],
+            Some(VenueLocation {
+                lat: 32.04,
+                lon: 118.80
+            })
+        );
         let artist = snapshot
             .artists
             .pop()
@@ -710,6 +751,7 @@ mod tests {
             Ok(vec![Listing {
                 concert,
                 cover: None,
+                location: None,
             }]),
             1_200,
             &plan,

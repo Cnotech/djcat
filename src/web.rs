@@ -25,6 +25,7 @@ struct App {
     scheduler: Thread,
     notifier: Option<Thread>,
     gateway_error: Option<String>,
+    map_key: Option<Arc<str>>,
     csrf: Arc<str>,
 }
 
@@ -34,11 +35,34 @@ pub fn router(
     scheduler: Thread,
     notifier: Option<Thread>,
     gateway_error: Option<String>,
+    map_key: Option<String>,
 ) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/status.css", get(stylesheet))
         .route("/app.js", get(javascript))
+        .route(
+            "/map.js",
+            get(|| async { text_asset("text/javascript; charset=utf-8", include_str!("map.js")) }),
+        )
+        .route(
+            "/vendor/leaflet.js",
+            get(|| async {
+                text_asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("vendor/leaflet/leaflet.js"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/leaflet.css",
+            get(|| async {
+                text_asset(
+                    "text/css; charset=utf-8",
+                    include_str!("vendor/leaflet/leaflet.css"),
+                )
+            }),
+        )
         .route("/media-status", get(media_status))
         .route("/images/{kind}/{id}/{file}", get(image))
         .route("/artists", post(add_artist))
@@ -51,6 +75,7 @@ pub fn router(
             scheduler,
             notifier,
             gateway_error,
+            map_key: map_key.map(Into::into),
             csrf: format!("{:032x}", rand::random::<u128>()).into(),
         })
 }
@@ -64,6 +89,7 @@ async fn media_status(State(app): State<App>) -> Response {
     let body = serde_json::json!({
         "artists": snapshot.avatars,
         "covers": snapshot.covers,
+        "locations": snapshot.locations,
         "plan": view::next_run_label(&snapshot, now),
     });
     (
@@ -77,10 +103,18 @@ async fn media_status(State(app): State<App>) -> Response {
 }
 
 async fn javascript() -> impl IntoResponse {
+    text_asset("text/javascript; charset=utf-8", include_str!("app.js"))
+}
+
+fn text_asset(content_type: &'static str, body: &'static str) -> Response {
     (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("app.js"),
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
     )
+        .into_response()
 }
 
 async fn image(
@@ -137,12 +171,14 @@ async fn dashboard(State(app): State<App>, RawQuery(query): RawQuery) -> Respons
         Ok(Ok(status)) => (
             [
                 (header::CACHE_CONTROL, "no-store"),
-                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https://t0.tianditu.gov.cn; connect-src 'self' https://api.tianditu.gov.cn; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+                (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
             ],
             Html(view::render(
                 status,
                 &app.csrf,
                 app.gateway_error.as_deref(),
+                app.map_key.as_deref(),
                 notice,
                 now,
             )),

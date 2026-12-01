@@ -20,6 +20,7 @@ pub(super) fn render(
     status: Status,
     csrf: &str,
     gateway_error: Option<&str>,
+    map_key: Option<&str>,
     notice: Option<&str>,
     now: i64,
 ) -> String {
@@ -30,8 +31,11 @@ pub(super) fn render(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DJCat · 网易云演出追踪</title>
+<link rel="stylesheet" href="/vendor/leaflet.css">
 <link rel="stylesheet" href="/status.css">
+<script src="/vendor/leaflet.js" defer></script>
 <script src="/app.js" defer></script>
+<script src="/map.js" defer></script>
 </head>
 <body>
 <header class="site-header">
@@ -72,16 +76,20 @@ pub(super) fn render(
     let next_run = escape(&next_run_label(&status, now));
     let _ = write!(
         html,
-        r#"<div class="page-heading"><div><h1 id="events-title">最近演出</h1><p class="subtitle">{} 场即将开始或正在进行</p></div>
+        r#"<div class="page-heading"><div><h1 id="events-title">最近演出</h1><p class="subtitle" data-event-count>{} 场即将开始或正在进行</p></div>
 <p class="schedule-status" data-plan-status>{next_run}</p></div>"#,
         events.len()
     );
+    html.push_str("<div data-crawl-status>");
     if failures > 0 {
         let _ = write!(
             html,
             r#"<p class="notice warning">{failures} 位艺人最近一次抓取失败，已有演出继续显示。</p>"#
         );
     }
+    html.push_str(r#"</div><div class="event-overview">"#);
+    render_home_map(&mut html, map_key);
+    html.push_str(r#"<section class="event-feed" aria-labelledby="event-feed-title"><h2 id="event-feed-title">演出列表</h2>"#);
     if events.is_empty() {
         let message = if status.artists.is_empty() {
             "添加你想关注的艺人，DJCat 会在下一轮查询演出。"
@@ -107,12 +115,24 @@ pub(super) fn render(
         }
         html.push_str("</div>");
     }
-    html.push_str("</section>");
+    html.push_str("</section></div></section>");
     render_watchlist(&mut html, &status, &activity, notice);
     html.push_str("</main>");
-    render_settings(&mut html, &status, csrf, gateway_error, notice, &next_run);
+    render_settings(
+        &mut html,
+        &status,
+        csrf,
+        gateway_error,
+        notice,
+        &next_run,
+        map_key.is_some(),
+    );
     render_artist_dialogs(&mut html, csrf, notice);
-    html.push_str("</body></html>");
+    html.push_str(r#"<p class="toast" role="status" data-toast"#);
+    if notice == Some("artist-added") {
+        html.push_str(r#" data-toast-message="已添加艺人，将在下一轮抓取。""#);
+    }
+    html.push_str("></p></body></html>");
     html
 }
 
@@ -146,9 +166,22 @@ fn render_concert(html: &mut String, status: &Status, concert: &Concert, artist:
     let timezone = status.settings.schedule.timezone;
     let time = show_time(concert, timezone);
     let url = escape(&concert.detail_url());
-    html.push_str(
-        r#"<article class="concert-card"><div class="poster" aria-hidden="true"><span>♪</span>"#,
+    let _ = write!(
+        html,
+        r#"<article class="concert-card" data-concert-id="{}""#,
+        concert.id
     );
+    if let Some(location) = status.locations.get(&concert.id) {
+        html.push_str(" data-location-known");
+        if let Some(point) = location {
+            let _ = write!(
+                html,
+                r#" data-lat="{}" data-lon="{}""#,
+                point.lat, point.lon
+            );
+        }
+    }
+    html.push_str(r#"><div class="poster" aria-hidden="true"><span>♪</span>"#);
     image(
         html,
         ImageKind::Cover,
@@ -158,7 +191,7 @@ fn render_concert(html: &mut String, status: &Status, concert: &Concert, artist:
     let _ = write!(
         html,
         r#"</div><div class="concert-info">
-<p class="concert-artist">{artist}</p><h2>{title}</h2><div class="concert-meta"><p>{time}</p><p>{address}</p></div>"#
+<p class="concert-artist">{artist}</p><h2>{title}</h2><div class="concert-meta"><p class="event-time" data-event-time>{time}</p><p data-event-venue>{address}</p></div><p class="concert-distance" data-concert-distance hidden></p>"#
     );
     if concert.start_ms <= now {
         html.push_str(r#"<span class="live">进行中</span>"#);
@@ -167,6 +200,48 @@ fn render_concert(html: &mut String, status: &Status, concert: &Concert, artist:
         html,
         r#"<a class="concert-link" href="{url}">查看演出详情</a></div></article>"#
     );
+}
+
+fn render_location_settings(html: &mut String, map_available: bool) {
+    let disabled = if map_available { "" } else { " disabled" };
+    let _ = write!(
+        html,
+        r#"<section class="settings-section" id="location-settings" data-settings-panel="location" role="tabpanel" aria-labelledby="location-tab" hidden>
+<div class="location-summary"><div><h3>我的位置</h3><p class="settings-help" data-location-status role="status">添加位置后，演出卡片会显示估算直线距离。</p></div>
+<button class="clear-location" type="button" data-clear-location hidden>清除位置</button></div>
+<form method="dialog" class="place-search" data-place-search>
+<label for="place-keyword">搜索地点</label><div class="search-field">
+<input type="search" name="keyword" id="place-keyword" placeholder="城市、地址或地标" maxlength="80" required{disabled}>
+<button class="button primary" type="submit"{disabled}>搜索</button></div></form>
+<p class="settings-help place-feedback" data-place-feedback role="status" hidden></p><ul class="place-results" data-place-results hidden></ul>
+<div class="location-picker-actions"><button class="button outline" type="button" aria-controls="picker-panel" aria-expanded="false" data-map-pick{disabled}>在地图上选点</button></div>
+<div id="picker-panel" class="picker-panel" hidden><div id="location-picker" class="map-surface picker-surface" aria-label="选择我的位置" aria-describedby="picker-feedback"></div>
+<div class="picker-caption"><p class="settings-help" id="picker-feedback" data-picker-feedback role="status">点击地图设定位置。</p>
+<button class="button primary" type="button" data-confirm-location disabled>使用此位置</button></div>
+<p class="settings-help" data-picker-error hidden>底图暂时无法加载，请检查网络或 Key 配置。</p></div>"#,
+    );
+    if !map_available {
+        html.push_str(
+            r#"<p class="settings-help map-warning">配置天地图 Key 后即可搜索地点和地图选点。</p>"#,
+        );
+    }
+    html.push_str("</section>");
+}
+
+fn render_home_map(html: &mut String, map_key: Option<&str>) {
+    let key = escape(map_key.unwrap_or_default());
+    let _ = write!(
+        html,
+        r#"<section class="concert-map" id="concert-map" aria-labelledby="concert-map-title">
+<div class="map-frame"><div class="map-title"><h2 id="concert-map-title">演出分布</h2></div>
+<div class="map-surface" id="venue-map" data-tianditu-key="{key}" aria-label="演出场馆地图" aria-describedby="concert-map-status"></div></div>
+<div class="map-caption"><p class="settings-help map-legend" id="concert-map-status" role="status"><span class="venue-dot" aria-hidden="true"></span><span data-map-status>正在加载场馆</span></p>
+<p class="map-legend" data-location-legend hidden><span class="location-dot" aria-hidden="true"></span>我的位置</p></div>"#
+    );
+    if map_key.is_none() {
+        html.push_str(r#"<p class="settings-help map-warning">配置天地图 Key 后可加载底图。</p>"#);
+    }
+    html.push_str(r#"<p class="settings-help map-warning" data-map-error hidden>天地图底图加载失败，请检查网络、Key 和域名白名单。</p></section>"#);
 }
 
 fn show_time(concert: &Concert, timezone: Tz) -> String {
@@ -194,14 +269,15 @@ fn render_watchlist(
         html,
         r#"<section class="watchlist" id="watchlist" aria-labelledby="watchlist-title">
 <div class="section-heading"><div><h2 id="watchlist-title">监控艺人</h2><span class="artist-total">{} 位</span></div>
-<button class="button primary" type="button" data-open-dialog="add-artist" aria-haspopup="dialog"><span aria-hidden="true">+</span> 添加艺人</button></div>"#,
+<button class="button primary" type="button" data-open-dialog="add-artist" aria-haspopup="dialog"><span aria-hidden="true">+</span> 添加艺人</button></div>
+<div data-watchlist-artists>"#,
         status.artists.len()
     );
-    if let Some(notice @ ("artist-added" | "artist-removed" | "artist-missing")) = notice {
+    if let Some(notice @ ("artist-removed" | "artist-missing")) = notice {
         render_notice(html, notice);
     }
     if status.artists.is_empty() {
-        html.push_str(r#"<p class="empty">你的监控列表是空的。</p></section>"#);
+        html.push_str(r#"<p class="empty">你的监控列表是空的。</p></div></section>"#);
         return;
     }
     let mut artists: Vec<_> = status.artists.iter().collect();
@@ -242,12 +318,12 @@ fn render_watchlist(
         let _ = write!(
             html,
             r#"</div><span class="artist-name">{text}</span><span class="sr-only">{}</span>
-<button class="artist-more" type="button" data-artist-menu aria-label="{text}的更多操作" aria-expanded="false" aria-controls="artist-actions-{id}">···</button>
+<button class="artist-more" type="button" data-artist-menu aria-label="{text}的更多操作" aria-expanded="false" aria-controls="artist-actions-{id}"></button>
 <div class="artist-menu" id="artist-actions-{id}" hidden><button type="button" data-remove-artist>移除艺人</button></div></li>"#,
             escape(&state)
         );
     }
-    html.push_str("</ul></section>");
+    html.push_str("</ul></div></section>");
 }
 
 fn artist_state(artist: Option<&Artist>, count: usize, timezone: Tz) -> String {
@@ -285,6 +361,7 @@ fn render_settings(
     gateway_error: Option<&str>,
     notice: Option<&str>,
     next_run: &str,
+    map_available: bool,
 ) {
     let schedule = status.settings.schedule;
     let start = schedule.daily_start.format("%H:%M:%S");
@@ -293,7 +370,12 @@ fn render_settings(
         html,
         r#"<dialog class="dialog settings-dialog" id="settings" aria-labelledby="settings-title">
 <div class="dialog-header"><h2 id="settings-title">运行设置</h2><button class="close-dialog" type="button" data-close-dialog aria-label="关闭设置">×</button></div>
-<div class="dialog-content">"#
+<div class="settings-tabs" role="tablist" aria-label="设置分类">
+<button type="button" role="tab" id="schedule-tab" aria-selected="true" aria-controls="schedule-settings" data-settings-tab="schedule">抓取计划</button>
+<button type="button" role="tab" id="location-tab" aria-selected="false" aria-controls="location-settings" data-settings-tab="location" tabindex="-1">我的位置</button>
+<button type="button" role="tab" id="wechat-tab" aria-selected="false" aria-controls="wechat-settings" data-settings-tab="wechat" tabindex="-1">企业微信</button>
+</div>
+<div class="dialog-content"><div data-form-feedback aria-live="polite">"#
     );
     if let Some(notice) =
         notice.filter(|notice| notice.starts_with("schedule-") || notice.starts_with("wechat-"))
@@ -302,8 +384,8 @@ fn render_settings(
     }
     let _ = write!(
         html,
-        r#"<section class="settings-section"><div class="settings-heading"><h3>抓取计划</h3><p data-modal-plan>{next_run}</p></div>
-<form action="/settings/schedule" method="post">
+        r#"</div><section class="settings-section" id="schedule-settings" data-settings-panel="schedule" role="tabpanel" aria-labelledby="schedule-tab"><div class="settings-heading"><h3>抓取计划</h3><p data-modal-plan>{next_run}</p></div>
+<form action="/settings/schedule" method="post" data-dashboard-form="schedule">
 <input type="hidden" name="csrf" value="{csrf}">
 <div class="schedule-fields">
 <label>每日启动时间<input name="daily_start" type="time" step="1" value="{start}" required></label>
@@ -313,11 +395,7 @@ fn render_settings(
 </div><div class="dialog-actions"><button class="button primary" type="submit">保存抓取计划</button></div></form></section>"#,
         schedule.start_jitter_minutes, schedule.timezone
     );
-    let toggle = if enabled {
-        "暂停通知"
-    } else {
-        "开启通知"
-    };
+    render_location_settings(html, map_available);
     let state = if enabled && gateway_error.is_none() {
         "已开启"
     } else if enabled {
@@ -326,31 +404,6 @@ fn render_settings(
         "已暂停"
     };
     let action = !enabled;
-    let _ = write!(
-        html,
-        r#"<section class="settings-section wechat-section"><div class="settings-heading"><h3>企业微信通知</h3><p>{state} · {} 条待发送</p></div>
-<form action="/settings/wechat" method="post">
-<input type="hidden" name="csrf" value="{csrf}">
-<input type="hidden" name="enabled" value="{action}">"#,
-        status.pending
-    );
-    if let Some(error) = gateway_error {
-        let _ = write!(
-            html,
-            r#"<p class="settings-help">{}。请在部署环境中补齐配置。</p>"#,
-            escape(error)
-        );
-    } else {
-        let _ = write!(
-            html,
-            r#"<p class="settings-help">{} 条等待重试"#,
-            status.failed
-        );
-        if let Some(sent) = status.last_sent_ms {
-            let _ = write!(html, " · 最近发送 {}", format_time(sent, schedule.timezone));
-        }
-        html.push_str("</p>");
-    }
     let disabled = if !enabled && gateway_error.is_some() {
         " disabled"
     } else {
@@ -358,25 +411,52 @@ fn render_settings(
     };
     let _ = write!(
         html,
-        r#"<div class="dialog-actions"><button class="button outline" type="submit"{disabled}>{toggle}</button></div></form></section></div></dialog>"#
+        r#"<section class="settings-section" id="wechat-settings" data-settings-panel="wechat" role="tabpanel" aria-labelledby="wechat-tab" hidden>
+<div class="settings-heading wechat-heading">
+<div><h3 id="wechat-notifications-label">企业微信通知</h3><p data-wechat-status>{state} · {} 条待发送</p></div>
+<form action="/settings/wechat" method="post" data-dashboard-form="wechat">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="enabled" value="{action}">
+<button class="wechat-switch" type="submit" role="switch" aria-checked="{enabled}" aria-labelledby="wechat-notifications-label"{disabled}><span aria-hidden="true"></span></button>
+</form></div>"#,
+        status.pending
     );
+    if let Some(error) = gateway_error {
+        let _ = write!(
+            html,
+            r#"<p class="settings-help" data-wechat-details>{}。请在部署环境中补齐配置。</p>"#,
+            escape(error)
+        );
+    } else {
+        let _ = write!(
+            html,
+            r#"<p class="settings-help" data-wechat-details>{} 条等待重试"#,
+            status.failed
+        );
+        if let Some(sent) = status.last_sent_ms {
+            let _ = write!(html, " · 最近发送 {}", format_time(sent, schedule.timezone));
+        }
+        html.push_str("</p>");
+    }
+    html.push_str("</section></div></dialog>");
 }
 
 fn render_artist_dialogs(html: &mut String, csrf: &str, notice: Option<&str>) {
     html.push_str(r#"<dialog class="dialog small-dialog" id="add-artist" aria-labelledby="add-title">
-<div class="dialog-header"><h2 id="add-title">添加艺人</h2><button class="close-dialog" type="button" data-close-dialog aria-label="关闭添加艺人">×</button></div><div class="dialog-content">"#);
+<div class="dialog-header"><h2 id="add-title">添加艺人</h2><button class="close-dialog" type="button" data-close-dialog aria-label="关闭添加艺人">×</button></div><div class="dialog-content"><div data-form-feedback aria-live="polite">"#);
     if let Some(notice @ ("artist-exists" | "artist-invalid")) = notice {
         render_notice(html, notice);
     }
     let _ = write!(
         html,
-        r#"<form action="/artists" method="post"><input type="hidden" name="csrf" value="{csrf}">
+        r#"</div><form action="/artists" method="post" data-dashboard-form="add-artist"><input type="hidden" name="csrf" value="{csrf}">
 <label class="field">网易云艺人 ID<input id="artist-id" name="id" inputmode="numeric" pattern="[0-9]+" maxlength="20" required autofocus></label>
 <div class="dialog-actions"><button class="button outline" type="button" data-close-dialog>取消</button><button class="button primary" type="submit">添加艺人</button></div></form></div></dialog>
 <dialog class="dialog small-dialog" id="remove-artist" aria-labelledby="remove-title">
 <div class="dialog-header"><h2 id="remove-title">移除艺人</h2><button class="close-dialog" type="button" data-close-dialog aria-label="关闭移除艺人">×</button></div>
 <div class="dialog-content"><p class="remove-copy">将 <strong data-remove-name></strong> 移出监控列表？</p>
-<form method="post" data-remove-form><input type="hidden" name="csrf" value="{csrf}">
+<div data-form-feedback aria-live="polite"></div>
+<form method="post" data-remove-form data-dashboard-form="remove-artist"><input type="hidden" name="csrf" value="{csrf}">
 <div class="dialog-actions"><button class="button outline" type="button" data-close-dialog autofocus>取消</button><button class="button primary" type="submit">确认移除</button></div>
 </form></div></dialog>"#
     );
@@ -384,7 +464,6 @@ fn render_artist_dialogs(html: &mut String, csrf: &str, notice: Option<&str>) {
 
 fn render_notice(html: &mut String, notice: &str) {
     let (message, error) = match notice {
-        "artist-added" => ("已添加艺人，将在下一轮抓取。", false),
         "artist-exists" => ("这个艺人已在监控列表中。", false),
         "artist-removed" => ("已移除艺人。", false),
         "artist-missing" => ("这个艺人已不在监控列表中。", false),
@@ -464,11 +543,12 @@ mod tests {
             profiles: HashMap::new(),
             avatars: HashMap::new(),
             covers: HashMap::new(),
+            locations: HashMap::new(),
             pending: 0,
             failed: 0,
             last_sent_ms: None,
         };
-        let html = render(status, "token", None, None, 100);
+        let html = render(status, "token", None, None, None, 100);
         let position = |id| html.find(&format!(r#"data-artist-id="{id}""#)).unwrap();
         assert!(
             position(3) < position(2) && position(2) < position(1) && position(1) < position(4)

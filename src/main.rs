@@ -72,6 +72,10 @@ async fn serve(path: &Path) -> Result<()> {
     let config = Config::load(path)?;
     let gateway = Gateway::from_env().map_err(|error| error.to_string());
     let gateway_error = gateway.as_ref().err().cloned();
+    let map_key = env::var("TIANDITU_WEB_KEY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     let store = Arc::new(Store::open(
         &config.storage.path,
         &config.artist_ids,
@@ -124,6 +128,7 @@ async fn serve(path: &Path) -> Result<()> {
         crawl_thread.thread().clone(),
         notify_thread.as_ref().map(|worker| worker.thread().clone()),
         gateway_error,
+        map_key,
     );
 
     eprintln!("状态页监听 {addr}");
