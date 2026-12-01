@@ -86,9 +86,41 @@ pub struct Plan {
     pub day: i32,
     pub schedule_key: String,
     pub run_at_ms: i64,
+    // Postcard encodes these fields in the same order as the original flat plan.
+    pub batch: CrawlBatch,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CrawlBatch {
     pub artist_ids: Vec<u64>,
     pub cursor: usize,
     pub started: bool,
+}
+
+impl CrawlBatch {
+    pub fn pending(&self) -> bool {
+        self.cursor < self.artist_ids.len()
+    }
+}
+
+pub enum CrawlPlan {
+    Daily(Plan),
+    Manual(CrawlBatch),
+}
+
+impl CrawlPlan {
+    pub fn batch_mut(&mut self) -> &mut CrawlBatch {
+        match self {
+            Self::Daily(plan) => &mut plan.batch,
+            Self::Manual(batch) => batch,
+        }
+    }
+}
+
+pub enum ManualCrawlRequest {
+    Queued,
+    AlreadyQueued,
+    EmptyWatchlist,
 }
 
 #[derive(Default, Debug, Deserialize, Serialize)]
@@ -113,6 +145,7 @@ pub struct Notification {
 pub struct Status {
     pub settings: Settings,
     pub plan: Option<Plan>,
+    pub manual_crawl: Option<CrawlBatch>,
     pub artists: Vec<(u64, Option<Artist>)>,
     pub profiles: HashMap<u64, ArtistProfile>,
     pub avatars: HashMap<u64, String>,
@@ -257,6 +290,45 @@ impl Store {
         Ok(())
     }
 
+    pub fn manual_crawl(&self) -> Result<Option<CrawlBatch>> {
+        let txn = self.db.begin_read()?;
+        let plans = txn.open_table(PLAN)?;
+        plans
+            .get("manual")?
+            .map(|value| decode(value.value()))
+            .transpose()
+    }
+
+    pub fn queue_manual_crawl(&self) -> Result<ManualCrawlRequest> {
+        let txn = self.db.begin_write()?;
+        {
+            let mut plans = txn.open_table(PLAN)?;
+            if let Some(entry) = plans.get("manual")?
+                && decode::<CrawlBatch>(entry.value())?.pending()
+            {
+                return Ok(ManualCrawlRequest::AlreadyQueued);
+            }
+            let artist_ids = watched_ids(&txn.open_table(WATCHLIST)?)?;
+            if artist_ids.is_empty() {
+                return Ok(ManualCrawlRequest::EmptyWatchlist);
+            }
+            let batch = CrawlBatch {
+                artist_ids,
+                ..CrawlBatch::default()
+            };
+            plans.insert("manual", encode(&batch)?.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(ManualCrawlRequest::Queued)
+    }
+
+    pub fn save_crawl(&self, plan: &CrawlPlan) -> Result<()> {
+        let txn = self.db.begin_write()?;
+        write_crawl(&txn, plan)?;
+        txn.commit()?;
+        Ok(())
+    }
+
     pub fn next_request_ms(&self) -> Result<i64> {
         let txn = self.db.begin_read()?;
         let table = txn.open_table(PACING)?;
@@ -297,7 +369,7 @@ impl Store {
         artist_id: u64,
         result: Result<Vec<Listing>>,
         now_ms: i64,
-        plan: &Plan,
+        plan: &CrawlPlan,
     ) -> Result<()> {
         let txn = self.db.begin_write()?;
         if txn.open_table(WATCHLIST)?.get(artist_id)?.is_some() {
@@ -345,8 +417,7 @@ impl Store {
             }
             artists.insert(artist_id, encode(&artist)?.as_slice())?;
         }
-        txn.open_table(PLAN)?
-            .insert("daily", encode(plan)?.as_slice())?;
+        write_crawl(&txn, plan)?;
         txn.commit()?;
         Ok(())
     }
@@ -593,6 +664,10 @@ impl Store {
                 .get("daily")?
                 .map(|value| decode(value.value()))
                 .transpose()?,
+            manual_crawl: plans
+                .get("manual")?
+                .map(|value| decode(value.value()))
+                .transpose()?,
             artists: snapshots,
             profiles,
             avatars,
@@ -603,6 +678,15 @@ impl Store {
             last_sent_ms: timing.get("last_sent_ms")?.map(|value| value.value()),
         })
     }
+}
+
+fn write_crawl(txn: &redb::WriteTransaction, plan: &CrawlPlan) -> Result<()> {
+    let (key, data) = match plan {
+        CrawlPlan::Daily(plan) => ("daily", encode(plan)?),
+        CrawlPlan::Manual(batch) => ("manual", encode(batch)?),
+    };
+    txn.open_table(PLAN)?.insert(key, data.as_slice())?;
+    Ok(())
 }
 
 fn save_concert_metadata(
@@ -693,14 +777,16 @@ mod tests {
             url: "https://music.163.com/show/m/detail/1234".into(),
             art_name: Some("艺人 A".into()),
         };
-        let plan = Plan {
+        let plan = CrawlPlan::Daily(Plan {
             day: 1,
             schedule_key: "test".into(),
             run_at_ms: 1_000,
-            artist_ids: vec![id],
-            cursor: 1,
-            started: true,
-        };
+            batch: CrawlBatch {
+                artist_ids: vec![id],
+                cursor: 1,
+                started: true,
+            },
+        });
         {
             let store = Store::open(&file, &[id], Settings::default())?;
             assert!(Store::open(&file, &[], Settings::default()).is_err());
@@ -724,7 +810,7 @@ mod tests {
             assert!(store.begin_request(id)?);
         }
         let store = Store::open(&file, &[], Settings::default())?;
-        assert_eq!(store.plan()?.context("missing plan")?.cursor, 1);
+        assert_eq!(store.plan()?.context("missing plan")?.batch.cursor, 1);
         assert_eq!(store.next_request_ms()?, 62_000);
         assert!(store.request_in_flight()?);
         store.record_attempt(id, Err(anyhow::anyhow!("timeout")), 1_100, &plan)?;
@@ -766,6 +852,63 @@ mod tests {
             .context("missing artist")?;
         assert!(artist.concerts.is_empty());
         assert!(artist.error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_crawl_resumes_without_changing_the_daily_plan() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("djcat.redb");
+        let settings = Settings::default();
+        let legacy_daily = encode(&(1_i32, "daily", 2_000_i64, vec![3_u64], 0_usize, false))?;
+        let daily: Plan = decode(&legacy_daily)?;
+        assert_eq!(encode(&daily)?, legacy_daily);
+
+        {
+            let store = Store::open(&file, &[], settings)?;
+            store.save_plan(&daily)?;
+            assert!(matches!(
+                store.queue_manual_crawl()?,
+                ManualCrawlRequest::EmptyWatchlist
+            ));
+            store.add_artist(3)?;
+            store.add_artist(4)?;
+            assert!(matches!(
+                store.queue_manual_crawl()?,
+                ManualCrawlRequest::Queued
+            ));
+            assert!(matches!(
+                store.queue_manual_crawl()?,
+                ManualCrawlRequest::AlreadyQueued
+            ));
+            let mut batch = store.manual_crawl()?.context("missing manual crawl")?;
+            assert_eq!(batch.artist_ids, [3, 4]);
+            batch.started = true;
+            batch.cursor = 1;
+            store.record_attempt(3, Ok(Vec::new()), 1_000, &CrawlPlan::Manual(batch))?;
+        }
+
+        let store = Store::open(&file, &[], settings)?;
+        let mut batch = store.manual_crawl()?.context("missing manual crawl")?;
+        assert!(batch.started && batch.pending());
+        assert_eq!(batch.cursor, 1);
+        batch.cursor = 2;
+        store.record_attempt(4, Ok(Vec::new()), 1_100, &CrawlPlan::Manual(batch))?;
+        assert!(
+            !store
+                .manual_crawl()?
+                .context("missing manual crawl")?
+                .pending()
+        );
+        assert_eq!(
+            encode(&store.plan()?.context("missing daily plan")?)?,
+            legacy_daily
+        );
+        assert_eq!(store.settings()?, settings);
+        assert!(matches!(
+            store.queue_manual_crawl()?,
+            ManualCrawlRequest::Queued
+        ));
         Ok(())
     }
 

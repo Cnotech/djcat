@@ -10,7 +10,7 @@ use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use crate::{
     concerts::Client,
     config::Schedule,
-    store::{MetadataLookup, Plan, Store},
+    store::{CrawlBatch, CrawlPlan, MetadataLookup, Plan, Store},
 };
 
 pub fn run(store: Arc<Store>) -> Result<()> {
@@ -24,6 +24,12 @@ pub fn run(store: Arc<Store>) -> Result<()> {
     loop {
         let schedule = store.settings()?.schedule;
         let mut plan = get_plan(&schedule, &store)?;
+        if !plan.batch.started
+            && let Some(batch) = store.manual_crawl()?.filter(CrawlBatch::pending)
+        {
+            run_batch(&client, &store, &mut next_request, CrawlPlan::Manual(batch))?;
+            continue;
+        }
         let remaining = plan.run_at_ms.saturating_sub(now_ms());
         if remaining > 0 {
             let wait = store.next_request_ms()?.saturating_sub(now_ms()).max(
@@ -47,44 +53,61 @@ pub fn run(store: Arc<Store>) -> Result<()> {
             thread::park_timeout(Duration::from_millis(idle as u64));
             continue;
         }
-        if !plan.started {
+        if !plan.batch.started {
             // Recompute the plan if the machine slept past an entire day.
             if today(&schedule).num_days_from_ce() > plan.day
                 || store.settings()?.schedule != schedule
             {
                 continue;
             }
-            plan.artist_ids = store.watchlist()?;
-            if plan.artist_ids.is_empty() {
+            plan.batch.artist_ids = store.watchlist()?;
+            if plan.batch.artist_ids.is_empty() {
                 thread::park_timeout(Duration::from_secs(60));
                 continue;
             }
-            plan.started = true;
-            store.save_plan(&plan)?;
         }
-        while let Some(&artist_id) = plan.artist_ids.get(plan.cursor) {
-            plan.cursor += 1;
-            if !store.is_watched(artist_id)? {
-                store.save_plan(&plan)?;
-                continue;
-            }
-            let result = client.fetch(artist_id, |request| {
-                paced_request(&store, artist_id, &mut next_request, request)
-            })?;
-            if !store.is_watched(artist_id)? {
-                store.save_plan(&plan)?;
-                continue;
-            }
-            let now_ms = now_ms();
-            match &result {
-                Ok(concerts) => eprintln!(
+        run_batch(&client, &store, &mut next_request, CrawlPlan::Daily(plan))?;
+    }
+}
+
+fn run_batch(
+    client: &Client,
+    store: &Store,
+    next_request: &mut Instant,
+    mut plan: CrawlPlan,
+) -> Result<()> {
+    let batch = plan.batch_mut();
+    if !batch.started {
+        batch.started = true;
+        store.save_crawl(&plan)?;
+    }
+    loop {
+        let batch = plan.batch_mut();
+        let Some(&artist_id) = batch.artist_ids.get(batch.cursor) else {
+            return Ok(());
+        };
+        batch.cursor += 1;
+        if !store.is_watched(artist_id)? {
+            store.save_crawl(&plan)?;
+            continue;
+        }
+        let result = client.fetch(artist_id, |request| {
+            paced_request(store, artist_id, next_request, request)
+        })?;
+        if !store.is_watched(artist_id)? {
+            store.save_crawl(&plan)?;
+            continue;
+        }
+        match &result {
+            Ok(concerts) => {
+                eprintln!(
                     "歌手 {artist_id} 的演出列表已更新，共 {} 条",
                     concerts.len()
-                ),
-                Err(error) => eprintln!("歌手 {artist_id} 抓取失败：{error:#}"),
+                )
             }
-            store.record_attempt(artist_id, result, now_ms, &plan)?;
+            Err(error) => eprintln!("歌手 {artist_id} 抓取失败：{error:#}"),
         }
+        store.record_attempt(artist_id, result, now_ms(), &plan)?;
     }
 }
 
@@ -117,10 +140,10 @@ fn get_plan(schedule: &Schedule, store: &Store) -> Result<Plan> {
     let today_key = today.num_days_from_ce();
     let schedule_key = schedule.key();
     let day = match store.plan()? {
-        Some(plan) if plan.started && plan.cursor >= plan.artist_ids.len() => {
+        Some(plan) if plan.batch.started && !plan.batch.pending() => {
             today_key.max(plan.day.checked_add(1).context("调度日期溢出")?)
         }
-        Some(plan) if plan.started => return Ok(plan),
+        Some(plan) if plan.batch.started => return Ok(plan),
         Some(plan) if plan.day >= today_key => {
             if plan.schedule_key == schedule_key {
                 return Ok(plan);
@@ -145,9 +168,7 @@ fn get_plan(schedule: &Schedule, store: &Store) -> Result<Plan> {
         day,
         schedule_key,
         run_at_ms: run_at.timestamp_millis(),
-        artist_ids: Vec::new(),
-        cursor: 0,
-        started: false,
+        batch: CrawlBatch::default(),
     };
     store.save_plan(&plan)?;
     Ok(plan)

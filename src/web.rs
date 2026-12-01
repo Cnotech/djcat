@@ -15,7 +15,7 @@ use crate::{
     config::{Schedule, parse_daily_start},
     images::content_type,
     scheduler::now_ms,
-    store::{ImageKind, Store},
+    store::{ImageKind, ManualCrawlRequest, Store},
 };
 
 #[derive(Clone)]
@@ -68,6 +68,7 @@ pub fn router(
         .route("/artists", post(add_artist))
         .route("/artists/{id}/remove", post(remove_artist))
         .route("/settings/schedule", post(update_schedule))
+        .route("/settings/schedule/run", post(run_manual_crawl))
         .route("/settings/wechat", post(update_wechat))
         .with_state(App {
             store,
@@ -86,11 +87,13 @@ async fn media_status(State(app): State<App>) -> Response {
     let Ok(Ok(snapshot)) = snapshot else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let (manual_active, manual_label) = view::manual_crawl_status(&snapshot);
     let body = serde_json::json!({
         "artists": snapshot.avatars,
         "covers": snapshot.covers,
         "locations": snapshot.locations,
         "plan": view::next_run_label(&snapshot, now),
+        "manual": { "active": manual_active, "label": manual_label },
     });
     (
         [
@@ -202,7 +205,7 @@ struct ArtistForm {
 }
 
 #[derive(Deserialize)]
-struct RemoveForm {
+struct CsrfForm {
     csrf: String,
 }
 
@@ -242,7 +245,7 @@ async fn add_artist(State(app): State<App>, Form(form): Form<ArtistForm>) -> Res
 async fn remove_artist(
     State(app): State<App>,
     Path(id): Path<u64>,
-    Form(form): Form<RemoveForm>,
+    Form(form): Form<CsrfForm>,
 ) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
@@ -276,6 +279,24 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
         store.update_schedule(schedule)?;
         worker.unpark();
         Ok("/?notice=schedule-saved#settings")
+    })
+    .await
+}
+
+async fn run_manual_crawl(State(app): State<App>, Form(form): Form<CsrfForm>) -> Response {
+    if form.csrf != *app.csrf {
+        return invalid_form();
+    }
+    let worker = app.scheduler.clone();
+    save(&app, move |store| {
+        Ok(match store.queue_manual_crawl()? {
+            ManualCrawlRequest::Queued => {
+                worker.unpark();
+                "/?notice=schedule-run-queued#settings"
+            }
+            ManualCrawlRequest::AlreadyQueued => "/?notice=schedule-run-busy#settings",
+            ManualCrawlRequest::EmptyWatchlist => "/?notice=schedule-run-empty#settings",
+        })
     })
     .await
 }

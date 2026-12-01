@@ -76,16 +76,32 @@ for (const dialog of dialogs) {
   });
 }
 const planLabels = [...document.querySelectorAll('[data-plan-status], [data-modal-plan]')];
+const manualForm = document.querySelector('[data-dashboard-form="manual-crawl"]');
+const manualButton = manualForm.querySelector('button[type="submit"]');
+const manualStatus = manualForm.querySelector('[data-manual-status]');
 let refreshTimer;
 let mediaRefreshing = false;
 let dashboardRevision = 0;
 
+function updateManualButton() {
+  manualButton.disabled = manualForm.dataset.active === 'true' || manualForm.hasAttribute('aria-busy') ||
+    !watchlist.querySelector('.artist-tile');
+}
+
+function applyManualState(active, label) {
+  manualForm.dataset.active = String(active);
+  if (manualStatus.textContent !== label) manualStatus.textContent = label;
+  updateManualButton();
+}
+
 function queueRefresh(delay = 10000) {
   if (refreshTimer || mediaRefreshing || document.hidden) return;
   const pendingPlan = planLabels.some(label => label.textContent === '正在计算下次抓取时间');
+  const manualActive = manualForm.dataset.active === 'true';
   const pendingMedia = document.querySelector('[data-concert-id]:not([data-location-known]), img[data-image-kind][hidden]');
-  if (!pendingPlan && !pendingMedia) return;
-  refreshTimer = setTimeout(refreshMedia, pendingPlan ? Math.min(delay, 800) : delay);
+  if (!pendingPlan && !pendingMedia && !manualActive) return;
+  const interval = pendingPlan ? 800 : manualActive ? 4000 : delay;
+  refreshTimer = setTimeout(refreshMedia, Math.min(delay, interval));
 }
 
 async function refreshMedia() {
@@ -98,6 +114,16 @@ async function refreshMedia() {
     if (!response.ok) throw new Error('无法读取图片状态');
     const status = await response.json();
     if (revision !== dashboardRevision) return;
+    if (manualForm.dataset.active === 'true' && !status.manual.active) {
+      const response = await fetch('/', { cache: 'no-store' });
+      if (!response.ok) throw new Error('无法读取临时抓取结果');
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      if (revision !== dashboardRevision) return;
+      applyDashboard(page);
+      applyWechatState(page);
+      return;
+    }
+    applyManualState(status.manual.active, status.manual.label);
     for (const label of planLabels) label.textContent = status.plan;
     let locationsChanged = false;
     for (const concert of document.querySelectorAll('[data-concert-id]')) {
@@ -215,7 +241,10 @@ function applyDashboard(page) {
   if (concertGrid) concertGrid.scrollTop = concertScroll;
   trackPictures(watchlist);
   trackPictures(feed);
-  for (const label of planLabels) label.textContent = page.querySelector('[data-plan-status]').textContent;
+  const plan = page.querySelector('[data-plan-status]').textContent;
+  for (const label of planLabels) label.textContent = plan;
+  const savedManual = page.querySelector('[data-dashboard-form="manual-crawl"]');
+  applyManualState(savedManual.dataset.active === 'true', savedManual.querySelector('[data-manual-status]').textContent);
   document.dispatchEvent(new Event('djcat:venues'));
 }
 
@@ -267,16 +296,18 @@ document.addEventListener('submit', async event => {
     const artistChanged = ['artist-added', 'artist-removed', 'artist-missing'].includes(outcome);
     const scheduleSaved = outcome === 'schedule-saved';
     const wechatSaved = outcome === 'wechat-enabled' || outcome === 'wechat-paused';
+    const manualRequested = outcome?.startsWith('schedule-run-');
     const message = page.querySelector('[data-toast-message]')?.dataset.toastMessage ?? feedback?.textContent;
     if (!message) throw new Error('Missing form result');
 
-    if (artistChanged || scheduleSaved) {
-      ++dashboardRevision;
+    const dashboardChanged = artistChanged || scheduleSaved || manualRequested;
+    if (dashboardChanged || wechatSaved) ++dashboardRevision;
+    if (dashboardChanged) {
       if (artistChanged) feedback?.remove();
       applyDashboard(page);
       queueRefresh(250);
     }
-    if (artistChanged || scheduleSaved || wechatSaved) applyWechatState(page);
+    if (dashboardChanged || wechatSaved) applyWechatState(page);
 
     if (artistChanged) {
       if (outcome === 'artist-added') form.reset();
@@ -299,9 +330,10 @@ document.addEventListener('submit', async event => {
   } finally {
     clearTimeout(timeout);
     submitting = false;
-    button.disabled = false;
     form.removeAttribute('aria-busy');
-    if (restoreFocus && dialog.open && !button.closest('[hidden]') && document.activeElement === document.body) {
+    if (form === manualForm) updateManualButton();
+    else button.disabled = false;
+    if (restoreFocus && !button.disabled && dialog.open && !button.closest('[hidden]') && document.activeElement === document.body) {
       button.focus({ preventScroll: true });
     }
   }

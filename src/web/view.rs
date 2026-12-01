@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fmt::Write as _,
 };
@@ -9,12 +10,6 @@ use crate::{
     concerts::{Concert, format_time},
     store::{Artist, ImageKind, Status},
 };
-
-#[derive(Default)]
-struct ArtistActivity {
-    count: usize,
-    next_start: Option<i64>,
-}
 
 pub(super) fn render(
     status: Status,
@@ -48,29 +43,24 @@ pub(super) fn render(
 <section class="events" aria-labelledby="events-title">"#,
     );
 
-    let mut activity = HashMap::new();
+    let mut concert_counts = HashMap::new();
     let mut events = Vec::new();
     let mut shown = HashSet::new();
     let mut failures = 0;
     let mut fetched = 0;
     for (id, artist) in &status.artists {
-        let mut artist_activity = ArtistActivity::default();
+        let mut count = 0;
         if let Some(artist) = artist {
             failures += usize::from(artist.error.is_some());
             fetched += usize::from(artist.last_success_ms.is_some());
             for event in artist.concerts.iter().filter(|event| event.is_active(now)) {
-                artist_activity.count += 1;
-                artist_activity.next_start = Some(
-                    artist_activity
-                        .next_start
-                        .map_or(event.start_ms, |start| start.min(event.start_ms)),
-                );
+                count += 1;
                 if shown.insert(event.id) {
                     events.push((*id, event));
                 }
             }
         }
-        activity.insert(*id, artist_activity);
+        concert_counts.insert(*id, count);
     }
     events.sort_by_key(|(_, event)| (event.start_ms, event.id));
     let next_run = escape(&next_run_label(&status, now));
@@ -116,7 +106,7 @@ pub(super) fn render(
         html.push_str("</div>");
     }
     html.push_str("</section></div></section>");
-    render_watchlist(&mut html, &status, &activity, notice);
+    render_watchlist(&mut html, &status, &concert_counts, notice);
     html.push_str("</main>");
     render_settings(
         &mut html,
@@ -139,23 +129,40 @@ pub(super) fn render(
 pub(super) fn next_run_label(status: &Status, now: i64) -> String {
     let schedule = status.settings.schedule;
     match &status.plan {
-        Some(plan) if plan.started && plan.cursor < plan.artist_ids.len() => {
+        Some(plan) if plan.batch.started && plan.batch.pending() => {
             format!(
                 "抓取中 · 已完成 {} / {} 位",
-                plan.cursor,
-                plan.artist_ids.len()
+                plan.batch.cursor,
+                plan.batch.artist_ids.len()
             )
         }
-        Some(plan) if !plan.started && status.artists.is_empty() && plan.run_at_ms <= now => {
+        Some(plan) if !plan.batch.started && status.artists.is_empty() && plan.run_at_ms <= now => {
             "等待添加艺人".into()
         }
-        Some(plan) if !plan.started && plan.schedule_key == schedule.key() => {
+        Some(plan) if !plan.batch.started && plan.schedule_key == schedule.key() => {
             format!(
                 "下次抓取 · {}",
                 format_time(plan.run_at_ms, schedule.timezone)
             )
         }
         _ => "正在计算下次抓取时间".into(),
+    }
+}
+
+pub(super) fn manual_crawl_status(status: &Status) -> (bool, String) {
+    match &status.manual_crawl {
+        Some(batch) if batch.pending() && batch.started => (
+            true,
+            format!(
+                "临时抓取中 · 已处理 {} / {} 位",
+                batch.cursor,
+                batch.artist_ids.len()
+            ),
+        ),
+        Some(batch) if batch.pending() => (true, "临时抓取已排队".into()),
+        _ if status.artists.is_empty() => (false, "添加监控艺人后即可临时抓取。".into()),
+        Some(_) => (false, "上次临时抓取已完成。".into()),
+        None => (false, "对当前监控的艺人抓取一次。".into()),
     }
 }
 
@@ -262,7 +269,7 @@ fn show_time(concert: &Concert, timezone: Tz) -> String {
 fn render_watchlist(
     html: &mut String,
     status: &Status,
-    activity: &HashMap<u64, ArtistActivity>,
+    concert_counts: &HashMap<u64, usize>,
     notice: Option<&str>,
 ) {
     let _ = write!(
@@ -280,17 +287,19 @@ fn render_watchlist(
         html.push_str(r#"<p class="empty">你的监控列表是空的。</p></div></section>"#);
         return;
     }
-    let mut artists: Vec<_> = status.artists.iter().collect();
-    artists.sort_by_key(|(id, _)| {
-        let next = activity[id].next_start;
-        (next.is_none(), next.unwrap_or_default())
+    let mut artists: Vec<_> = status
+        .artists
+        .iter()
+        .map(|(id, artist)| (id, artist, name(status, *id, artist.as_ref())))
+        .collect();
+    artists.sort_by(|(id_a, _, name_a), (id_b, _, name_b)| {
+        (Reverse(concert_counts[id_a]), name_a).cmp(&(Reverse(concert_counts[id_b]), name_b))
     });
     html.push_str(r#"<ul class="artist-grid">"#);
-    for (id, artist) in artists {
-        let display_name = name(status, *id, artist.as_ref());
+    for (id, artist, display_name) in artists {
         let text = escape(&display_name);
         let initial = escape(&display_name.chars().next().unwrap_or('♪').to_string());
-        let active_count = activity[id].count;
+        let active_count = concert_counts[id];
         let state = artist_state(
             artist.as_ref(),
             active_count,
@@ -366,6 +375,12 @@ fn render_settings(
     let schedule = status.settings.schedule;
     let start = schedule.daily_start.format("%H:%M:%S");
     let enabled = status.settings.wechat_enabled;
+    let (manual_active, manual_status) = manual_crawl_status(status);
+    let manual_disabled = if manual_active || status.artists.is_empty() {
+        " disabled"
+    } else {
+        ""
+    };
     let _ = write!(
         html,
         r#"<dialog class="dialog settings-dialog" id="settings" aria-labelledby="settings-title">
@@ -392,7 +407,12 @@ fn render_settings(
 <label>随机窗口（分钟）<input name="start_jitter_minutes" type="number" min="0" max="1439" value="{}" required></label>
 <label>时区<input name="timezone" list="timezones" value="{}" required></label>
 <datalist id="timezones"><option value="Asia/Shanghai"><option value="UTC"></datalist>
-</div><div class="dialog-actions"><button class="button primary" type="submit">保存抓取计划</button></div></form></section>"#,
+</div><div class="dialog-actions"><button class="button primary" type="submit">保存抓取计划</button></div></form>
+<form action="/settings/schedule/run" method="post" class="manual-crawl" data-dashboard-form="manual-crawl" data-active="{manual_active}">
+<input type="hidden" name="csrf" value="{csrf}">
+<p class="settings-help" data-manual-status role="status">{manual_status}</p>
+<button class="button outline" type="submit"{manual_disabled}>立即抓取</button>
+</form></section>"#,
         schedule.start_jitter_minutes, schedule.timezone
     );
     render_location_settings(html, map_available);
@@ -470,6 +490,9 @@ fn render_notice(html: &mut String, notice: &str) {
         "artist-invalid" => ("请输入有效的正整数艺人 ID。", true),
         "schedule-saved" => ("抓取计划已保存。", false),
         "schedule-invalid" => ("请检查时间和时区，随机窗口须在当天午夜前结束。", true),
+        "schedule-run-queued" => ("临时抓取已提交，将按请求间隔依次抓取。", false),
+        "schedule-run-busy" => ("已有一轮临时抓取在等待或进行中。", false),
+        "schedule-run-empty" => ("请先添加要监控的艺人。", true),
         "wechat-enabled" => ("企业微信通知已开启。", false),
         "wechat-paused" => ("企业微信通知已暂停。", false),
         "wechat-unavailable" => ("请先补齐企业微信运行环境配置。", true),
@@ -503,7 +526,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn active_artists_come_first_and_badges_match_the_concert_list() {
+    fn artists_sort_by_active_concert_count_then_ascii_name() {
         let event = |id, start_ms| Concert {
             id,
             title: format!("演出 {id}"),
@@ -516,6 +539,7 @@ mod tests {
         let status = Status {
             settings: Default::default(),
             plan: None,
+            manual_crawl: None,
             artists: vec![
                 (1, None),
                 (
@@ -526,8 +550,17 @@ mod tests {
                     }),
                 ),
                 (
+                    5,
+                    Some(Artist {
+                        name: Some("alpha".into()),
+                        concerts: vec![event(51, 150)],
+                        ..Artist::default()
+                    }),
+                ),
+                (
                     3,
                     Some(Artist {
+                        name: Some("Zeta".into()),
                         concerts: vec![event(31, 200)],
                         ..Artist::default()
                     }),
@@ -551,11 +584,14 @@ mod tests {
         let html = render(status, "token", None, None, None, 100);
         let position = |id| html.find(&format!(r#"data-artist-id="{id}""#)).unwrap();
         assert!(
-            position(3) < position(2) && position(2) < position(1) && position(1) < position(4)
+            position(2) < position(3)
+                && position(3) < position(5)
+                && position(5) < position(1)
+                && position(1) < position(4)
         );
-        assert_eq!(html.matches("class=\"show-badge\"").count(), 2);
+        assert_eq!(html.matches("class=\"show-badge\"").count(), 3);
         assert!(html.contains("aria-hidden=\"true\">2</span>"));
-        assert_eq!(html.matches("class=\"concert-card\"").count(), 3);
+        assert_eq!(html.matches("class=\"concert-card\"").count(), 4);
         assert!(!html.contains("/detail/41"));
     }
 }
