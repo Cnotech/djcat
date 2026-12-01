@@ -106,7 +106,10 @@ main { padding-block: 2.5rem 3.75rem; }
 .dialog label { color: var(--ink); font-weight: 650; font-size: .93rem; }
 .schedule-fields { display: grid; grid-template-columns: 1.05fr .9fr 1.2fr; gap: .7rem; }
 .schedule-fields label { min-width: 0; }
-.manual-crawl { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.request-pacing-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: .7rem; }
+.schedule-actions { align-items: center; }
+.schedule-actions p { margin-inline-end: auto; }
+.schedule-buttons { display: flex; gap: .6rem; margin-inline-start: auto; }
 .dialog input:not([type="hidden"]) { display: block; width: 100%; min-height: 2.52rem; margin-top: .25rem; border: 1px solid #bcc5d5; border-radius: .45rem; color: var(--ink); background: #fff; padding: .4rem .5rem; }
 .remove-copy { overflow-wrap: anywhere; }
 .location-actions { margin-block: .85rem 1rem; }

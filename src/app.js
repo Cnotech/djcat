@@ -54,6 +54,7 @@ document.addEventListener('click', event => {
   if (remove) {
     const tile = remove.closest('.artist-tile');
     const dialog = document.getElementById('remove-artist');
+    dialog.dataset.artistId = tile.dataset.artistId;
     dialog.querySelector('[data-remove-name]').textContent = tile.dataset.artistName;
     dialog.querySelector('[data-remove-form]').action = '/artists/' + tile.dataset.artistId + '/remove';
     closeArtistMenu(true);
@@ -78,10 +79,14 @@ for (const dialog of dialogs) {
 const planLabels = [...document.querySelectorAll('[data-plan-status], [data-modal-plan]')];
 const manualForm = document.querySelector('[data-dashboard-form="manual-crawl"]');
 const manualButton = manualForm.querySelector('button[type="submit"]');
-const manualStatus = manualForm.querySelector('[data-manual-status]');
-let refreshTimer;
-let mediaRefreshing = false;
-let dashboardRevision = 0;
+const manualStatus = document.querySelector('[data-manual-status]');
+const wechatForm = document.querySelector('[data-dashboard-form="wechat"]');
+const wechatToggle = wechatForm.querySelector('.wechat-switch');
+const dashboard = document.querySelector('main');
+let csrf = manualForm.elements.csrf.value;
+let stateRevision = Number(dashboard.dataset.revision);
+let contentRevision = Number(dashboard.dataset.contentRevision);
+let wechatDisabled = wechatToggle.disabled;
 
 function updateManualButton() {
   manualButton.disabled = manualForm.dataset.active === 'true' || manualForm.hasAttribute('aria-busy') ||
@@ -94,78 +99,101 @@ function applyManualState(active, label) {
   updateManualButton();
 }
 
-function queueRefresh(delay = 10000) {
-  if (refreshTimer || mediaRefreshing || document.hidden) return;
-  const pendingPlan = planLabels.some(label => label.textContent === '正在计算下次抓取时间');
-  const manualActive = manualForm.dataset.active === 'true';
-  const pendingMedia = document.querySelector('[data-concert-id]:not([data-location-known]), img[data-image-kind][hidden]');
-  if (!pendingPlan && !pendingMedia && !manualActive) return;
-  const interval = pendingPlan ? 800 : manualActive ? 4000 : delay;
-  refreshTimer = setTimeout(refreshMedia, Math.min(delay, interval));
+function applyArtistNames(entries = []) {
+  const grid = watchlist.querySelector('.artist-grid');
+  if (!grid || !entries.length) return;
+  const names = new Map(entries);
+  const tiles = [...grid.children];
+  let renamed = false;
+  for (const tile of tiles) {
+    const name = names.get(tile.dataset.artistId);
+    if (!name) continue;
+    if (tile.dataset.artistName === name) continue;
+    tile.dataset.artistName = name;
+    tile.querySelector('.artist-name').textContent = name;
+    tile.querySelector('[data-artist-initial]').textContent = String.fromCodePoint(name.codePointAt(0));
+    tile.querySelector('[data-artist-menu]').setAttribute('aria-label', name + '的更多操作');
+    renamed = true;
+  }
+  for (const label of document.querySelectorAll('[data-concert-artist-id]')) {
+    const name = names.get(label.dataset.concertArtistId);
+    if (name && label.textContent !== name) label.textContent = name;
+  }
+  const dialog = document.getElementById('remove-artist');
+  const removeName = names.get(dialog.dataset.artistId);
+  if (dialog.open && removeName) dialog.querySelector('[data-remove-name]').textContent = removeName;
+  if (!renamed) return;
+
+  const ranks = new Map(entries.map(([id], index) => [id, index]));
+  const rank = tile => ranks.get(tile.dataset.artistId) ?? Number.MAX_SAFE_INTEGER;
+  tiles.sort((a, b) => Number(b.dataset.concertCount) - Number(a.dataset.concertCount) || rank(a) - rank(b));
+  const focused = grid.contains(document.activeElement) ? document.activeElement : null;
+  tiles.forEach((tile, index) => {
+    if (grid.children[index] !== tile) grid.insertBefore(tile, grid.children[index]);
+  });
+  if (focused && focused !== document.activeElement) focused.focus({ preventScroll: true });
 }
 
-async function refreshMedia() {
-  refreshTimer = undefined;
-  if (document.hidden) return;
-  mediaRefreshing = true;
-  const revision = dashboardRevision;
-  try {
-    const response = await fetch('/media-status', { cache: 'no-store' });
-    if (!response.ok) throw new Error('无法读取图片状态');
-    const status = await response.json();
-    if (revision !== dashboardRevision) return;
-    if (manualForm.dataset.active === 'true' && !status.manual.active) {
-      const response = await fetch('/', { cache: 'no-store' });
-      if (!response.ok) throw new Error('无法读取临时抓取结果');
-      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-      if (revision !== dashboardRevision) return;
-      applyDashboard(page);
-      applyWechatState(page);
-      return;
+function applyMediaStatus(status) {
+  if (status.csrf !== csrf) {
+    csrf = status.csrf;
+    stateRevision = -1;
+    contentRevision = -1;
+    for (const field of document.querySelectorAll('form[data-dashboard-form] input[name="csrf"]')) {
+      field.value = csrf;
     }
-    applyManualState(status.manual.active, status.manual.label);
-    for (const label of planLabels) label.textContent = status.plan;
-    let locationsChanged = false;
-    for (const concert of document.querySelectorAll('[data-concert-id]')) {
-      const id = concert.dataset.concertId;
-      if (concert.hasAttribute('data-location-known') || !Object.hasOwn(status.locations || {}, id)) continue;
-      const location = status.locations[id];
-      concert.setAttribute('data-location-known', '');
-      if (location) {
-        concert.dataset.lat = location.lat;
-        concert.dataset.lon = location.lon;
-      }
-      locationsChanged = true;
-    }
-    if (locationsChanged) document.dispatchEvent(new Event('djcat:venues'));
-    for (const picture of document.querySelectorAll('img[data-image-kind]')) {
-      const { imageKind, imageId } = picture.dataset;
-      const file = (imageKind === 'artist' ? status.artists : status.covers)[imageId];
-      if (!file) continue;
-      const path = '/images/' + imageKind + '/' + imageId + '/' + encodeURIComponent(file);
-      if (picture.getAttribute('src') !== path) {
-        picture.loading = picture.hidden ? 'eager' : 'lazy';
-        picture.setAttribute('src', path);
-      }
-    }
-  } catch {
-    // Keep the existing content if the service is briefly unavailable.
-  } finally {
-    mediaRefreshing = false;
-    queueRefresh();
   }
+  if (status.revision < stateRevision) return;
+  const replaceContent = status.content !== null && status.content_revision > contentRevision;
+  if (replaceContent) {
+    applyDashboardContent(new DOMParser().parseFromString(status.content, 'text/html'));
+    contentRevision = status.content_revision;
+  }
+  applyManualState(status.manual.active, status.manual.label);
+  applyWechatState(status.wechat);
+  for (const label of planLabels) label.textContent = status.plan;
+  applyArtistNames(status.artist_names);
+
+  let locationsChanged = replaceContent;
+  for (const concert of document.querySelectorAll('[data-concert-id]')) {
+    const id = concert.dataset.concertId;
+    if (!Object.hasOwn(status.locations, id)) continue;
+    const location = status.locations[id];
+    const lat = location ? String(location.lat) : undefined;
+    const lon = location ? String(location.lon) : undefined;
+    if (concert.hasAttribute('data-location-known') && concert.dataset.lat === lat && concert.dataset.lon === lon) continue;
+    concert.setAttribute('data-location-known', '');
+    if (location) {
+      concert.dataset.lat = lat;
+      concert.dataset.lon = lon;
+    } else {
+      delete concert.dataset.lat;
+      delete concert.dataset.lon;
+    }
+    locationsChanged = true;
+  }
+  if (locationsChanged) document.dispatchEvent(new Event('djcat:venues'));
+  for (const picture of document.querySelectorAll('img[data-image-kind]')) {
+    const { imageKind, imageId } = picture.dataset;
+    const file = (imageKind === 'artist' ? status.artists : status.covers)[imageId];
+    if (!file) continue;
+    const path = '/images/' + imageKind + '/' + imageId + '/' + encodeURIComponent(file);
+    if (picture.getAttribute('src') !== path) {
+      picture.loading = picture.hidden ? 'eager' : 'lazy';
+      picture.setAttribute('src', path);
+    }
+  }
+  stateRevision = status.revision;
 }
 
 function trackPictures(root) {
   for (const picture of root.querySelectorAll('img[data-image-kind]')) {
     if (picture.complete && picture.naturalWidth === 0) picture.hidden = true;
     picture.addEventListener('load', () => { picture.hidden = false; });
-    picture.addEventListener('error', () => { picture.hidden = true; queueRefresh(); });
+    picture.addEventListener('error', () => { picture.hidden = true; });
   }
 }
 trackPictures(document);
-document.addEventListener('visibilitychange', () => queueRefresh(250));
-queueRefresh(1200);
 
 const notice = new URLSearchParams(location.search).get('notice') || '';
 const toast = document.querySelector('[data-toast]');
@@ -230,7 +258,7 @@ function showFormFeedback(dialog, message, warning = false) {
   dialog.querySelector('[data-form-feedback]').replaceChildren(feedback);
 }
 
-function applyDashboard(page) {
+function applyDashboardContent(page) {
   closeArtistMenu();
   const feed = document.querySelector('.event-feed');
   const concertScroll = feed.querySelector('.concert-grid')?.scrollTop ?? 0;
@@ -241,22 +269,43 @@ function applyDashboard(page) {
   if (concertGrid) concertGrid.scrollTop = concertScroll;
   trackPictures(watchlist);
   trackPictures(feed);
-  const plan = page.querySelector('[data-plan-status]').textContent;
-  for (const label of planLabels) label.textContent = plan;
-  const savedManual = page.querySelector('[data-dashboard-form="manual-crawl"]');
-  applyManualState(savedManual.dataset.active === 'true', savedManual.querySelector('[data-manual-status]').textContent);
-  document.dispatchEvent(new Event('djcat:venues'));
 }
 
-function applyWechatState(page) {
-  const wechatForm = document.querySelector('[data-dashboard-form="wechat"]');
-  const savedForm = page.querySelector('[data-dashboard-form="wechat"]');
-  wechatForm.elements.enabled.value = savedForm.elements.enabled.value;
-  const toggle = wechatForm.querySelector('.wechat-switch');
-  toggle.setAttribute('aria-checked', savedForm.querySelector('.wechat-switch').getAttribute('aria-checked'));
-  for (const selector of ['[data-wechat-status]', '[data-wechat-details]']) {
-    document.querySelector(selector).textContent = page.querySelector(selector).textContent;
+function updateWechatButton() {
+  wechatToggle.disabled = wechatDisabled || wechatForm.hasAttribute('aria-busy');
+}
+
+function applyWechatState(wechat) {
+  wechatForm.elements.enabled.value = String(!wechat.enabled);
+  wechatToggle.setAttribute('aria-checked', String(wechat.enabled));
+  document.querySelector('[data-wechat-status]').textContent = wechat.summary;
+  document.querySelector('[data-wechat-details]').textContent = wechat.details;
+  wechatDisabled = wechat.disabled;
+  updateWechatButton();
+}
+
+function applyDashboardPage(page) {
+  const savedManual = page.querySelector('[data-dashboard-form="manual-crawl"]');
+  const savedDashboard = page.querySelector('main');
+  const revision = Number(savedDashboard.dataset.revision);
+  if (savedManual.elements.csrf.value !== csrf || revision < stateRevision) return;
+  const savedContentRevision = Number(savedDashboard.dataset.contentRevision);
+  if (savedContentRevision > contentRevision) {
+    applyDashboardContent(page);
+    contentRevision = savedContentRevision;
+    document.dispatchEvent(new Event('djcat:venues'));
   }
+  const plan = page.querySelector('[data-plan-status]').textContent;
+  for (const label of planLabels) label.textContent = plan;
+  applyManualState(savedManual.dataset.active === 'true', page.querySelector('[data-manual-status]').textContent);
+  const savedToggle = page.querySelector('.wechat-switch');
+  applyWechatState({
+    enabled: savedToggle.getAttribute('aria-checked') === 'true',
+    disabled: savedToggle.disabled,
+    summary: page.querySelector('[data-wechat-status]').textContent,
+    details: page.querySelector('[data-wechat-details]').textContent,
+  });
+  stateRevision = revision;
 }
 
 let submitting = false;
@@ -270,7 +319,7 @@ document.addEventListener('submit', async event => {
     showFormFeedback(dialog, '正在保存，请稍候。');
     return;
   }
-  const button = event.submitter || form.querySelector('button[type="submit"]');
+  const button = event.submitter || Array.from(form.elements).find(control => control.type === 'submit');
   const restoreFocus = document.activeElement === button;
   const body = new URLSearchParams(new FormData(form));
   submitting = true;
@@ -301,13 +350,8 @@ document.addEventListener('submit', async event => {
     if (!message) throw new Error('Missing form result');
 
     const dashboardChanged = artistChanged || scheduleSaved || manualRequested;
-    if (dashboardChanged || wechatSaved) ++dashboardRevision;
-    if (dashboardChanged) {
-      if (artistChanged) feedback?.remove();
-      applyDashboard(page);
-      queueRefresh(250);
-    }
-    if (dashboardChanged || wechatSaved) applyWechatState(page);
+    if (artistChanged) feedback?.remove();
+    if (dashboardChanged || wechatSaved) applyDashboardPage(page);
 
     if (artistChanged) {
       if (outcome === 'artist-added') form.reset();
@@ -319,7 +363,7 @@ document.addEventListener('submit', async event => {
     } else {
       if (scheduleSaved) {
         const saved = page.querySelector('[data-dashboard-form="schedule"]');
-        for (const name of ['daily_start', 'start_jitter_minutes', 'timezone']) {
+        for (const name of ['daily_start', 'start_jitter_minutes', 'timezone', 'request_min_seconds', 'request_jitter_seconds']) {
           if (form.elements[name].value === body.get(name)) form.elements[name].value = saved.elements[name].value;
         }
       }
@@ -332,9 +376,32 @@ document.addEventListener('submit', async event => {
     submitting = false;
     form.removeAttribute('aria-busy');
     if (form === manualForm) updateManualButton();
+    else if (form === wechatForm) updateWechatButton();
     else button.disabled = false;
     if (restoreFocus && !button.disabled && dialog.open && !button.closest('[hidden]') && document.activeElement === document.body) {
       button.focus({ preventScroll: true });
     }
   }
 });
+
+let reconnectDelay = 500;
+
+function connectMediaStatus() {
+  const endpoint = new URL('/media-status', location.href);
+  endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(endpoint);
+  socket.addEventListener('message', event => {
+    try {
+      applyMediaStatus(JSON.parse(event.data));
+      reconnectDelay = 500;
+    } catch {
+      socket.close();
+    }
+  });
+  socket.addEventListener('close', () => {
+    setTimeout(connectMediaStatus, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+  });
+}
+
+connectMediaStatus();

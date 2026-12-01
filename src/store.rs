@@ -7,10 +7,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::sync::watch;
 
 use crate::{
     concerts::{ArtistProfile, Concert, Listing, VenueLocation},
-    config::Schedule,
+    config::{RequestPacing, Schedule},
 };
 
 const PLAN: TableDefinition<&str, &[u8]> = TableDefinition::new("plan");
@@ -21,6 +22,7 @@ const PENDING: TableDefinition<(u64, u64), ()> = TableDefinition::new("pending_n
 const SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("settings");
 const WATCHLIST: TableDefinition<u64, u64> = TableDefinition::new("watchlist");
 const RUNTIME_KEY: &str = "runtime";
+const REQUEST_PACING_KEY: &str = "request_pacing";
 const PROFILES: TableDefinition<u64, &[u8]> = TableDefinition::new("artist_profiles");
 const COVERS: TableDefinition<u64, Option<&str>> = TableDefinition::new("concert_covers");
 const IMAGE_CHECKS: TableDefinition<(u8, u64), i64> = TableDefinition::new("image_source_checks");
@@ -144,6 +146,7 @@ pub struct Notification {
 
 pub struct Status {
     pub settings: Settings,
+    pub request_pacing: RequestPacing,
     pub plan: Option<Plan>,
     pub manual_crawl: Option<CrawlBatch>,
     pub artists: Vec<(u64, Option<Artist>)>,
@@ -156,9 +159,16 @@ pub struct Status {
     pub last_sent_ms: Option<i64>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct DashboardRevision {
+    pub state: u64,
+    pub content: u64,
+}
+
 pub struct Store {
     db: Database,
     _instance_lock: fs::File,
+    dashboard_updates: watch::Sender<DashboardRevision>,
 }
 
 impl Store {
@@ -207,7 +217,25 @@ impl Store {
         Ok(Self {
             db,
             _instance_lock: instance_lock,
+            dashboard_updates: watch::Sender::new(DashboardRevision::default()),
         })
+    }
+
+    pub fn dashboard_revision(&self) -> DashboardRevision {
+        *self.dashboard_updates.borrow()
+    }
+
+    pub fn dashboard_updates(&self) -> watch::Receiver<DashboardRevision> {
+        self.dashboard_updates.subscribe()
+    }
+
+    fn publish_dashboard_change(&self, content_changed: bool) {
+        self.dashboard_updates.send_modify(|revision| {
+            revision.state += 1;
+            if content_changed {
+                revision.content = revision.state;
+            }
+        });
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -215,24 +243,40 @@ impl Store {
         read_settings(&txn.open_table(SETTINGS)?)
     }
 
-    pub fn update_schedule(&self, schedule: Schedule) -> Result<()> {
+    pub fn request_pacing(&self) -> Result<RequestPacing> {
+        let txn = self.db.begin_read()?;
+        read_request_pacing(&txn.open_table(SETTINGS)?)
+    }
+
+    pub fn update_schedule(&self, schedule: Schedule, pacing: Option<RequestPacing>) -> Result<()> {
         schedule.validate()?;
-        self.update_settings(|settings| settings.schedule = schedule)
+        self.update_settings(|settings| settings.schedule = schedule, pacing)
     }
 
     pub fn set_wechat_enabled(&self, enabled: bool) -> Result<()> {
-        self.update_settings(|settings| settings.wechat_enabled = enabled)
+        self.update_settings(|settings| settings.wechat_enabled = enabled, None)
     }
 
-    fn update_settings(&self, update: impl FnOnce(&mut Settings)) -> Result<()> {
+    fn update_settings(
+        &self,
+        update: impl FnOnce(&mut Settings),
+        pacing: Option<RequestPacing>,
+    ) -> Result<()> {
         let txn = self.db.begin_write()?;
+        let content_changed;
         {
             let mut table = txn.open_table(SETTINGS)?;
             let mut settings = read_settings(&table)?;
+            let timezone = settings.schedule.timezone;
             update(&mut settings);
+            content_changed = timezone != settings.schedule.timezone;
             table.insert(RUNTIME_KEY, encode(&settings)?.as_slice())?;
+            if let Some(pacing) = pacing {
+                table.insert(REQUEST_PACING_KEY, encode(&pacing)?.as_slice())?;
+            }
         }
         txn.commit()?;
+        self.publish_dashboard_change(content_changed);
         Ok(())
     }
 
@@ -263,6 +307,7 @@ impl Store {
             table.insert(id, next)?;
         }
         txn.commit()?;
+        self.publish_dashboard_change(true);
         Ok(true)
     }
 
@@ -270,6 +315,9 @@ impl Store {
         let txn = self.db.begin_write()?;
         let removed = txn.open_table(WATCHLIST)?.remove(id)?.is_some();
         txn.commit()?;
+        if removed {
+            self.publish_dashboard_change(true);
+        }
         Ok(removed)
     }
 
@@ -287,6 +335,7 @@ impl Store {
         txn.open_table(PLAN)?
             .insert("daily", encode(plan)?.as_slice())?;
         txn.commit()?;
+        self.publish_dashboard_change(false);
         Ok(())
     }
 
@@ -319,6 +368,7 @@ impl Store {
             plans.insert("manual", encode(&batch)?.as_slice())?;
         }
         txn.commit()?;
+        self.publish_dashboard_change(false);
         Ok(ManualCrawlRequest::Queued)
     }
 
@@ -326,6 +376,7 @@ impl Store {
         let txn = self.db.begin_write()?;
         write_crawl(&txn, plan)?;
         txn.commit()?;
+        self.publish_dashboard_change(false);
         Ok(())
     }
 
@@ -372,7 +423,8 @@ impl Store {
         plan: &CrawlPlan,
     ) -> Result<()> {
         let txn = self.db.begin_write()?;
-        if txn.open_table(WATCHLIST)?.get(artist_id)?.is_some() {
+        let watched = txn.open_table(WATCHLIST)?.get(artist_id)?.is_some();
+        if watched {
             let mut artists = txn.open_table(ARTISTS)?;
             let mut artist: Artist = artists
                 .get(artist_id)?
@@ -419,6 +471,7 @@ impl Store {
         }
         write_crawl(&txn, plan)?;
         txn.commit()?;
+        self.publish_dashboard_change(watched);
         Ok(())
     }
 
@@ -479,6 +532,9 @@ impl Store {
         txn.open_table(IMAGE_CHECKS)?
             .insert(ImageKind::Artist.key(id), now)?;
         txn.commit()?;
+        if profile.is_some() {
+            self.publish_dashboard_change(false);
+        }
         Ok(())
     }
 
@@ -486,6 +542,9 @@ impl Store {
         let txn = self.db.begin_write()?;
         save_concert_metadata(&txn, id, listings, now)?;
         txn.commit()?;
+        if !listings.is_empty() {
+            self.publish_dashboard_change(false);
+        }
         Ok(())
     }
 
@@ -543,6 +602,7 @@ impl Store {
         txn.open_table(IMAGES)?
             .insert(kind.key(id), encode(image)?.as_slice())?;
         txn.commit()?;
+        self.publish_dashboard_change(false);
         Ok(())
     }
 
@@ -577,6 +637,7 @@ impl Store {
             txn.open_table(PACING)?.insert("last_sent_ms", sent_ms)?;
         }
         txn.commit()?;
+        self.publish_dashboard_change(false);
         Ok(())
     }
 
@@ -599,6 +660,7 @@ impl Store {
 
     pub fn status(&self, now_ms: i64) -> Result<Status> {
         let txn = self.db.begin_read()?;
+        let settings = txn.open_table(SETTINGS)?;
         let watchlist = txn.open_table(WATCHLIST)?;
         let ids = watched_ids(&watchlist)?;
         let plans = txn.open_table(PLAN)?;
@@ -659,7 +721,8 @@ impl Store {
             }
         }
         Ok(Status {
-            settings: read_settings(&txn.open_table(SETTINGS)?)?,
+            settings: read_settings(&settings)?,
+            request_pacing: read_request_pacing(&settings)?,
             plan: plans
                 .get("daily")?
                 .map(|value| decode(value.value()))
@@ -741,6 +804,16 @@ fn read_settings(table: &impl ReadableTable<&'static str, &'static [u8]>) -> Res
     )
 }
 
+fn read_request_pacing(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<RequestPacing> {
+    Ok(table
+        .get(REQUEST_PACING_KEY)?
+        .map(|value| decode(value.value()))
+        .transpose()?
+        .unwrap_or_default())
+}
+
 fn watched_ids(table: &impl ReadableTable<u64, u64>) -> Result<Vec<u64>> {
     let mut entries = Vec::new();
     for entry in table.iter()? {
@@ -762,6 +835,50 @@ fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_and_image_commits_publish_dashboard_changes() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let store = Store::open(&folder.path().join("djcat.redb"), &[], Settings::default())?;
+        let mut updates = store.dashboard_updates();
+        assert!(store.add_artist(3)?);
+        assert!(updates.has_changed()?);
+        let added = *updates.borrow_and_update();
+        assert_eq!(added.state, added.content);
+
+        store.record_profile(
+            3,
+            Some(&ArtistProfile {
+                name: "Zeta".into(),
+                avatar: None,
+            }),
+            1_000,
+        )?;
+        assert!(updates.has_changed()?);
+        let named = *updates.borrow_and_update();
+        assert!(named.state > added.state);
+        assert_eq!(named.content, added.content);
+        assert_eq!(store.status(1_000)?.profiles[&3].name, "Zeta");
+
+        store.save_image(
+            ImageKind::Artist,
+            3,
+            &CachedImage {
+                file: "artist.png".into(),
+                source: "test".into(),
+                cached_ms: 1_000,
+            },
+        )?;
+        assert!(updates.has_changed()?);
+        let pictured = *updates.borrow_and_update();
+        assert!(pictured.state > named.state);
+        assert_eq!(pictured.content, added.content);
+        assert_eq!(store.status(1_000)?.avatars[&3], "artist.png");
+
+        store.finish_request(2_000)?;
+        assert!(!updates.has_changed()?);
+        Ok(())
+    }
 
     #[test]
     fn keeps_last_success_and_deduplicates_outbox_after_reopen() -> Result<()> {
@@ -936,7 +1053,7 @@ mod tests {
                 assert!(store.remove_artist(id)?);
                 assert!(!store.begin_request(id)?);
             }
-            store.update_schedule(changed)?;
+            store.update_schedule(changed, None)?;
             store.set_wechat_enabled(false)?;
         }
         let store = Store::open(&file, &[747030, 6452], seed)?;

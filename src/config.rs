@@ -60,6 +60,21 @@ impl Schedule {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct RequestPacing {
+    pub min_seconds: u32,
+    pub jitter_seconds: u32,
+}
+
+impl Default for RequestPacing {
+    fn default() -> Self {
+        Self {
+            min_seconds: 61,
+            jitter_seconds: 60,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Web {

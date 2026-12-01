@@ -210,7 +210,10 @@ fn paced_once<T>(
 }
 
 fn finish_request(store: &Store, next_request: &mut Instant) -> Result<()> {
-    let delay_ms = rand::random_range(61_000..=121_000);
+    let pacing = store.request_pacing()?;
+    let min_ms = u64::from(pacing.min_seconds) * 1000;
+    let jitter_ms = u64::from(pacing.jitter_seconds) * 1000;
+    let delay_ms = min_ms + rand::random_range(0..=jitter_ms);
     *next_request = Instant::now() + Duration::from_millis(delay_ms);
     store.finish_request(now_ms() + delay_ms as i64)
 }
@@ -227,4 +230,51 @@ fn wait_until(timestamp_ms: i64) {
 
 pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::RequestPacing, store::Settings};
+
+    #[test]
+    fn request_cooldown_uses_the_saved_minimum_and_jitter() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("djcat.redb");
+        let settings = Settings::default();
+        let store = Store::open(&path, &[], settings)?;
+        assert_eq!(store.request_pacing()?, RequestPacing::default());
+
+        for (min_seconds, jitter_seconds) in [(0, 0), (15, 0), (75, 15)] {
+            let pacing = RequestPacing {
+                min_seconds,
+                jitter_seconds,
+            };
+            store.update_schedule(settings.schedule, Some(pacing))?;
+            let before = Instant::now();
+            let mut deadline = before;
+            let before_ms = now_ms();
+            finish_request(&store, &mut deadline)?;
+            let after = Instant::now();
+            let after_ms = now_ms();
+            let earliest = before + Duration::from_secs(u64::from(min_seconds));
+            let latest =
+                after + Duration::from_secs(u64::from(min_seconds) + u64::from(jitter_seconds));
+            assert!((earliest..=latest).contains(&deadline));
+            let earliest_ms = before_ms + i64::from(min_seconds) * 1000;
+            let latest_ms = after_ms + (i64::from(min_seconds) + i64::from(jitter_seconds)) * 1000;
+            assert!((earliest_ms..=latest_ms).contains(&store.next_request_ms()?));
+        }
+
+        drop(store);
+        let store = Store::open(&path, &[], settings)?;
+        assert_eq!(
+            store.request_pacing()?,
+            RequestPacing {
+                min_seconds: 75,
+                jitter_seconds: 15
+            }
+        );
+        Ok(())
+    }
 }

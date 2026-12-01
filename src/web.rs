@@ -1,21 +1,24 @@
 mod view;
 
-use std::{fs, num::NonZeroU64, path::PathBuf, sync::Arc, thread::Thread};
+use std::{fs, num::NonZeroU64, path::PathBuf, sync::Arc, thread::Thread, time::Duration};
 
 use axum::{
     Form, Router,
-    extract::{Path, RawQuery, State},
-    http::{StatusCode, header},
+    extract::{
+        Path, RawQuery, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 
 use crate::{
-    config::{Schedule, parse_daily_start},
+    config::{RequestPacing, Schedule, parse_daily_start},
     images::content_type,
     scheduler::now_ms,
-    store::{ImageKind, ManualCrawlRequest, Store},
+    store::{DashboardRevision, ImageKind, ManualCrawlRequest, Store},
 };
 
 #[derive(Clone)]
@@ -81,28 +84,106 @@ pub fn router(
         })
 }
 
-async fn media_status(State(app): State<App>) -> Response {
-    let now = now_ms();
-    let snapshot = tokio::task::spawn_blocking(move || app.store.status(now)).await;
-    let Ok(Ok(snapshot)) = snapshot else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let (manual_active, manual_label) = view::manual_crawl_status(&snapshot);
-    let body = serde_json::json!({
-        "artists": snapshot.avatars,
-        "covers": snapshot.covers,
-        "locations": snapshot.locations,
-        "plan": view::next_run_label(&snapshot, now),
-        "manual": { "active": manual_active, "label": manual_label },
-    });
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.to_string(),
-    )
-        .into_response()
+fn request_host(headers: &HeaderMap) -> Option<&str> {
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    host.parse::<Authority>().ok()?;
+    host.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b".-_:[]".contains(&byte))
+        .then_some(host)
+}
+
+async fn media_status(
+    State(app): State<App>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<Uri>().ok());
+    let same_origin = request_host(&headers)
+        .zip(origin.as_ref())
+        .is_some_and(|(host, origin)| {
+            matches!(origin.scheme_str(), Some("http" | "https"))
+                && origin
+                    .authority()
+                    .is_some_and(|authority| authority.as_str().eq_ignore_ascii_case(host))
+                && origin.path() == "/"
+                && origin.query().is_none()
+        });
+    if !same_origin {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    upgrade
+        .max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(move |socket| async move {
+            let _ = stream_media_status(app, socket).await;
+        })
+}
+
+async fn stream_media_status(app: App, mut socket: WebSocket) -> anyhow::Result<()> {
+    let mut updates = app.store.dashboard_updates();
+    let mut revision = *updates.borrow_and_update();
+    send_media_status(&app, &mut socket, revision, true).await?;
+    let interval = Duration::from_secs(25);
+    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    let mut waiting_for_pong = false;
+    loop {
+        tokio::select! {
+            changed = updates.changed() => {
+                changed?;
+                let latest = *updates.borrow_and_update();
+                send_media_status(&app, &mut socket, latest, revision.content != latest.content).await?;
+                revision = latest;
+            }
+            _ = heartbeat.tick() => {
+                if waiting_for_pong { return Ok(()); }
+                send_socket_message(&mut socket, Message::Ping(Default::default())).await?;
+                waiting_for_pong = true;
+            }
+            received = socket.recv() => match received {
+                Some(Ok(Message::Pong(_))) => waiting_for_pong = false,
+                Some(Ok(Message::Ping(_))) => {},
+                _ => return Ok(()),
+            },
+        }
+    }
+}
+
+async fn send_media_status(
+    app: &App,
+    socket: &mut WebSocket,
+    revision: DashboardRevision,
+    include_content: bool,
+) -> anyhow::Result<()> {
+    let app = app.clone();
+    let body = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let now = now_ms();
+        let snapshot = app.store.status(now)?;
+        let (manual_active, manual_label) = view::manual_crawl_status(&snapshot);
+        Ok(serde_json::json!({
+            "csrf": &*app.csrf,
+            "revision": revision.state,
+            "content_revision": revision.content,
+            "content": include_content.then(|| view::render_live_content(&snapshot, now)),
+            "artists": snapshot.avatars,
+            "artist_names": view::ordered_artist_names(&snapshot),
+            "covers": snapshot.covers,
+            "locations": snapshot.locations,
+            "plan": view::next_run_label(&snapshot, now),
+            "manual": { "active": manual_active, "label": manual_label },
+            "wechat": view::wechat_state(&snapshot, app.gateway_error.as_deref()),
+        })
+        .to_string())
+    })
+    .await??;
+    send_socket_message(socket, Message::Text(body.into())).await
+}
+
+async fn send_socket_message(socket: &mut WebSocket, message: Message) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), socket.send(message)).await??;
+    Ok(())
 }
 
 async fn javascript() -> impl IntoResponse {
@@ -163,9 +244,19 @@ async fn stylesheet() -> impl IntoResponse {
     )
 }
 
-async fn dashboard(State(app): State<App>, RawQuery(query): RawQuery) -> Response {
+async fn dashboard(
+    State(app): State<App>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     let now = now_ms();
     let store = Arc::clone(&app.store);
+    let revision = store.dashboard_revision();
+    let socket_sources = request_host(&headers)
+        .map_or_else(String::new, |host| format!(" ws://{host} wss://{host}"));
+    let csp = format!(
+        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https://t0.tianditu.gov.cn; connect-src 'self' https://api.tianditu.gov.cn{socket_sources}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    );
     let notice = query
         .as_deref()
         .and_then(|query| query.strip_prefix("notice="));
@@ -174,9 +265,9 @@ async fn dashboard(State(app): State<App>, RawQuery(query): RawQuery) -> Respons
         Ok(Ok(status)) => (
             [
                 (header::CACHE_CONTROL, "no-store"),
-                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https://t0.tianditu.gov.cn; connect-src 'self' https://api.tianditu.gov.cn; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
                 (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
             ],
+            [(header::CONTENT_SECURITY_POLICY, csp)],
             Html(view::render(
                 status,
                 &app.csrf,
@@ -184,6 +275,7 @@ async fn dashboard(State(app): State<App>, RawQuery(query): RawQuery) -> Respons
                 app.map_key.as_deref(),
                 notice,
                 now,
+                revision,
             )),
         )
             .into_response(),
@@ -215,6 +307,8 @@ struct ScheduleForm {
     daily_start: String,
     timezone: String,
     start_jitter_minutes: String,
+    request_min_seconds: Option<String>,
+    request_jitter_seconds: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,9 +368,27 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
     let Some(schedule) = schedule.filter(|schedule| schedule.validate().is_ok()) else {
         return Redirect::to("/?notice=schedule-invalid#settings").into_response();
     };
+    let pacing = match (form.request_min_seconds, form.request_jitter_seconds) {
+        (None, None) => None,
+        (min, jitter) => {
+            let parse_seconds = |input: Option<String>| -> Option<u32> {
+                let seconds: i64 = input?.trim().parse().ok()?;
+                seconds.max(0).try_into().ok()
+            };
+            let (Some(min_seconds), Some(jitter_seconds)) =
+                (parse_seconds(min), parse_seconds(jitter))
+            else {
+                return Redirect::to("/?notice=schedule-pacing-invalid#settings").into_response();
+            };
+            Some(RequestPacing {
+                min_seconds,
+                jitter_seconds,
+            })
+        }
+    };
     let worker = app.scheduler.clone();
     save(&app, move |store| {
-        store.update_schedule(schedule)?;
+        store.update_schedule(schedule, pacing)?;
         worker.unpark();
         Ok("/?notice=schedule-saved#settings")
     })

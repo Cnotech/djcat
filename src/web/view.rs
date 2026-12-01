@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -8,7 +9,7 @@ use chrono_tz::Tz;
 
 use crate::{
     concerts::{Concert, format_time},
-    store::{Artist, ImageKind, Status},
+    store::{Artist, DashboardRevision, ImageKind, Status},
 };
 
 pub(super) fn render(
@@ -18,6 +19,7 @@ pub(super) fn render(
     map_key: Option<&str>,
     notice: Option<&str>,
     now: i64,
+    revision: DashboardRevision,
 ) -> String {
     let mut html = String::from(
         r#"<!doctype html>
@@ -38,10 +40,43 @@ pub(super) fn render(
 <a class="brand" href="/" aria-label="DJCat 首页"><span class="brand-mark" aria-hidden="true">♪</span>DJCat</a>
 <button class="button outline" type="button" data-open-dialog="settings" aria-haspopup="dialog"><span class="gear" aria-hidden="true">⚙</span>设置</button>
 </div>
-</header>
-<main class="shell">
-<section class="events" aria-labelledby="events-title">"#,
+</header>"#,
     );
+    let _ = write!(
+        html,
+        r#"<main class="shell" data-revision="{}" data-content-revision="{}">"#,
+        revision.state, revision.content
+    );
+    let mut map = String::new();
+    render_home_map(&mut map, map_key);
+    render_home(&mut html, &status, &map, notice, now);
+    html.push_str("</main>");
+    render_settings(
+        &mut html,
+        &status,
+        csrf,
+        gateway_error,
+        notice,
+        &escape(&next_run_label(&status, now)),
+        map_key.is_some(),
+    );
+    render_artist_dialogs(&mut html, csrf, notice);
+    html.push_str(r#"<p class="toast" role="status" data-toast"#);
+    if notice == Some("artist-added") {
+        html.push_str(r#" data-toast-message="已添加艺人，将在下一轮抓取。""#);
+    }
+    html.push_str("></p></body></html>");
+    html
+}
+
+pub(super) fn render_live_content(status: &Status, now: i64) -> String {
+    let mut html = String::new();
+    render_home(&mut html, status, "", None, now);
+    html
+}
+
+fn render_home(html: &mut String, status: &Status, map: &str, notice: Option<&str>, now: i64) {
+    html.push_str(r#"<section class="events" aria-labelledby="events-title">"#);
 
     let mut concert_counts = HashMap::new();
     let mut events = Vec::new();
@@ -63,7 +98,7 @@ pub(super) fn render(
         concert_counts.insert(*id, count);
     }
     events.sort_by_key(|(_, event)| (event.start_ms, event.id));
-    let next_run = escape(&next_run_label(&status, now));
+    let next_run = escape(&next_run_label(status, now));
     let _ = write!(
         html,
         r#"<div class="page-heading"><div><h1 id="events-title">最近演出</h1><p class="subtitle" data-event-count>{} 场即将开始或正在进行</p></div>
@@ -78,7 +113,7 @@ pub(super) fn render(
         );
     }
     html.push_str(r#"</div><div class="event-overview">"#);
-    render_home_map(&mut html, map_key);
+    html.push_str(map);
     html.push_str(r#"<section class="event-feed" aria-labelledby="event-feed-title"><h2 id="event-feed-title">演出列表</h2>"#);
     if events.is_empty() {
         let message = if status.artists.is_empty() {
@@ -100,30 +135,13 @@ pub(super) fn render(
                 .iter()
                 .find(|(id, _)| *id == artist_id)
                 .and_then(|(_, artist)| artist.as_ref());
-            let name = name(&status, artist_id, artist);
-            render_concert(&mut html, &status, concert, &name, now);
+            let name = display_artist_name(artist_id, artist_name(status, artist_id, artist));
+            render_concert(html, status, concert, artist_id, &name, now);
         }
         html.push_str("</div>");
     }
     html.push_str("</section></div></section>");
-    render_watchlist(&mut html, &status, &concert_counts, notice);
-    html.push_str("</main>");
-    render_settings(
-        &mut html,
-        &status,
-        csrf,
-        gateway_error,
-        notice,
-        &next_run,
-        map_key.is_some(),
-    );
-    render_artist_dialogs(&mut html, csrf, notice);
-    html.push_str(r#"<p class="toast" role="status" data-toast"#);
-    if notice == Some("artist-added") {
-        html.push_str(r#" data-toast-message="已添加艺人，将在下一轮抓取。""#);
-    }
-    html.push_str("></p></body></html>");
-    html
+    render_watchlist(html, status, &concert_counts, notice);
 }
 
 pub(super) fn next_run_label(status: &Status, now: i64) -> String {
@@ -166,7 +184,50 @@ pub(super) fn manual_crawl_status(status: &Status) -> (bool, String) {
     }
 }
 
-fn render_concert(html: &mut String, status: &Status, concert: &Concert, artist: &str, now: i64) {
+#[derive(serde::Serialize)]
+pub(super) struct WechatState {
+    enabled: bool,
+    disabled: bool,
+    summary: String,
+    details: String,
+}
+
+pub(super) fn wechat_state(status: &Status, gateway_error: Option<&str>) -> WechatState {
+    let enabled = status.settings.wechat_enabled;
+    let state = match (enabled, gateway_error) {
+        (true, None) => "已开启",
+        (true, Some(_)) => "需要配置",
+        (false, _) => "已暂停",
+    };
+    let details = if let Some(error) = gateway_error {
+        format!("{error}。请在部署环境中补齐配置。")
+    } else {
+        let mut details = format!("{} 条等待重试", status.failed);
+        if let Some(sent) = status.last_sent_ms {
+            let _ = write!(
+                details,
+                " · 最近发送 {}",
+                format_time(sent, status.settings.schedule.timezone)
+            );
+        }
+        details
+    };
+    WechatState {
+        enabled,
+        disabled: !enabled && gateway_error.is_some(),
+        summary: format!("{state} · {} 条待发送", status.pending),
+        details,
+    }
+}
+
+fn render_concert(
+    html: &mut String,
+    status: &Status,
+    concert: &Concert,
+    artist_id: u64,
+    artist: &str,
+    now: i64,
+) {
     let title = escape(&concert.title);
     let artist = escape(artist);
     let address = escape(concert.address.as_deref().unwrap_or("场馆待公布"));
@@ -198,7 +259,7 @@ fn render_concert(html: &mut String, status: &Status, concert: &Concert, artist:
     let _ = write!(
         html,
         r#"</div><div class="concert-info">
-<p class="concert-artist">{artist}</p><h2>{title}</h2><div class="concert-meta"><p class="event-time" data-event-time>{time}</p><p data-event-venue>{address}</p></div><p class="concert-distance" data-concert-distance hidden></p>"#
+<p class="concert-artist" data-concert-artist-id="{artist_id}">{artist}</p><h2>{title}</h2><div class="concert-meta"><p class="event-time" data-event-time>{time}</p><p data-event-venue>{address}</p></div><p class="concert-distance" data-concert-distance hidden></p>"#
     );
     if concert.start_ms <= now {
         html.push_str(r#"<span class="live">进行中</span>"#);
@@ -290,7 +351,10 @@ fn render_watchlist(
     let mut artists: Vec<_> = status
         .artists
         .iter()
-        .map(|(id, artist)| (id, artist, name(status, *id, artist.as_ref())))
+        .map(|(id, artist)| {
+            let name = artist_name(status, *id, artist.as_ref());
+            (id, artist, display_artist_name(*id, name))
+        })
         .collect();
     artists.sort_by(|(id_a, _, name_a), (id_b, _, name_b)| {
         (Reverse(concert_counts[id_a]), name_a).cmp(&(Reverse(concert_counts[id_b]), name_b))
@@ -307,8 +371,8 @@ fn render_watchlist(
         );
         let _ = write!(
             html,
-            r#"<li class="artist-tile" data-artist-id="{id}" data-artist-name="{text}" title="{}">
-<div class="avatar-wrap"><span class="avatar" aria-hidden="true"><span>{initial}</span>"#,
+            r#"<li class="artist-tile" data-artist-id="{id}" data-artist-name="{text}" data-concert-count="{active_count}" title="{}">
+<div class="avatar-wrap"><span class="avatar" aria-hidden="true"><span data-artist-initial>{initial}</span>"#,
             escape(&state)
         );
         image(
@@ -374,7 +438,7 @@ fn render_settings(
 ) {
     let schedule = status.settings.schedule;
     let start = schedule.daily_start.format("%H:%M:%S");
-    let enabled = status.settings.wechat_enabled;
+    let pacing = status.request_pacing;
     let (manual_active, manual_status) = manual_crawl_status(status);
     let manual_disabled = if manual_active || status.artists.is_empty() {
         " disabled"
@@ -400,65 +464,45 @@ fn render_settings(
     let _ = write!(
         html,
         r#"</div><section class="settings-section" id="schedule-settings" data-settings-panel="schedule" role="tabpanel" aria-labelledby="schedule-tab"><div class="settings-heading"><h3>抓取计划</h3><p data-modal-plan>{next_run}</p></div>
-<form action="/settings/schedule" method="post" data-dashboard-form="schedule">
+<form action="/settings/schedule" method="post" id="crawl-schedule-form" data-dashboard-form="schedule">
 <input type="hidden" name="csrf" value="{csrf}">
 <div class="schedule-fields">
 <label>每日启动时间<input name="daily_start" type="time" step="1" value="{start}" required></label>
 <label>随机窗口（分钟）<input name="start_jitter_minutes" type="number" min="0" max="1439" value="{}" required></label>
 <label>时区<input name="timezone" list="timezones" value="{}" required></label>
 <datalist id="timezones"><option value="Asia/Shanghai"><option value="UTC"></datalist>
-</div><div class="dialog-actions"><button class="button primary" type="submit">保存抓取计划</button></div></form>
-<form action="/settings/schedule/run" method="post" class="manual-crawl" data-dashboard-form="manual-crawl" data-active="{manual_active}">
-<input type="hidden" name="csrf" value="{csrf}">
+</div><div class="schedule-fields request-pacing-fields">
+<label>最短请求间隔（秒）<input name="request_min_seconds" type="number" value="{}" required></label>
+<label>随机追加上限（秒）<input name="request_jitter_seconds" type="number" value="{}" required></label>
+</div></form>
+<div class="dialog-actions schedule-actions">
 <p class="settings-help" data-manual-status role="status">{manual_status}</p>
+<div class="schedule-buttons">
+<form action="/settings/schedule/run" method="post" data-dashboard-form="manual-crawl" data-active="{manual_active}">
+<input type="hidden" name="csrf" value="{csrf}">
 <button class="button outline" type="submit"{manual_disabled}>立即抓取</button>
-</form></section>"#,
-        schedule.start_jitter_minutes, schedule.timezone
+</form><button class="button primary" type="submit" form="crawl-schedule-form">保存抓取计划</button>
+</div></div></section>"#,
+        schedule.start_jitter_minutes, schedule.timezone, pacing.min_seconds, pacing.jitter_seconds
     );
     render_location_settings(html, map_available);
-    let state = if enabled && gateway_error.is_none() {
-        "已开启"
-    } else if enabled {
-        "需要配置"
-    } else {
-        "已暂停"
-    };
+    let wechat = wechat_state(status, gateway_error);
+    let enabled = wechat.enabled;
     let action = !enabled;
-    let disabled = if !enabled && gateway_error.is_some() {
-        " disabled"
-    } else {
-        ""
-    };
+    let disabled = if wechat.disabled { " disabled" } else { "" };
     let _ = write!(
         html,
         r#"<section class="settings-section" id="wechat-settings" data-settings-panel="wechat" role="tabpanel" aria-labelledby="wechat-tab" hidden>
 <div class="settings-heading wechat-heading">
-<div><h3 id="wechat-notifications-label">企业微信通知</h3><p data-wechat-status>{state} · {} 条待发送</p></div>
+<div><h3 id="wechat-notifications-label">企业微信通知</h3><p data-wechat-status>{}</p></div>
 <form action="/settings/wechat" method="post" data-dashboard-form="wechat">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="enabled" value="{action}">
 <button class="wechat-switch" type="submit" role="switch" aria-checked="{enabled}" aria-labelledby="wechat-notifications-label"{disabled}><span aria-hidden="true"></span></button>
-</form></div>"#,
-        status.pending
+</form></div><p class="settings-help" data-wechat-details>{}</p></section></div></dialog>"#,
+        wechat.summary,
+        escape(&wechat.details)
     );
-    if let Some(error) = gateway_error {
-        let _ = write!(
-            html,
-            r#"<p class="settings-help" data-wechat-details>{}。请在部署环境中补齐配置。</p>"#,
-            escape(error)
-        );
-    } else {
-        let _ = write!(
-            html,
-            r#"<p class="settings-help" data-wechat-details>{} 条等待重试"#,
-            status.failed
-        );
-        if let Some(sent) = status.last_sent_ms {
-            let _ = write!(html, " · 最近发送 {}", format_time(sent, schedule.timezone));
-        }
-        html.push_str("</p>");
-    }
-    html.push_str("</section></div></dialog>");
 }
 
 fn render_artist_dialogs(html: &mut String, csrf: &str, notice: Option<&str>) {
@@ -490,6 +534,7 @@ fn render_notice(html: &mut String, notice: &str) {
         "artist-invalid" => ("请输入有效的正整数艺人 ID。", true),
         "schedule-saved" => ("抓取计划已保存。", false),
         "schedule-invalid" => ("请检查时间和时区，随机窗口须在当天午夜前结束。", true),
+        "schedule-pacing-invalid" => ("请为两项请求间隔输入整数秒数。", true),
         "schedule-run-queued" => ("临时抓取已提交，将按请求间隔依次抓取。", false),
         "schedule-run-busy" => ("已有一轮临时抓取在等待或进行中。", false),
         "schedule-run-empty" => ("请先添加要监控的艺人。", true),
@@ -502,14 +547,37 @@ fn render_notice(html: &mut String, notice: &str) {
     let _ = write!(html, r#"<p class="{class}" role="status">{message}</p>"#);
 }
 
-fn name(status: &Status, id: u64, artist: Option<&Artist>) -> String {
+pub(super) fn ordered_artist_names(status: &Status) -> Vec<(String, Option<&str>)> {
+    let mut names: Vec<_> = status
+        .artists
+        .iter()
+        .map(|(id, artist)| {
+            let name = artist_name(status, *id, artist.as_ref());
+            (*id, name, display_artist_name(*id, name))
+        })
+        .collect();
+    names.sort_by(|a, b| a.2.cmp(&b.2));
+    names
+        .into_iter()
+        .map(|(id, name, _)| (id.to_string(), name))
+        .collect()
+}
+
+fn artist_name<'a>(status: &'a Status, id: u64, artist: Option<&'a Artist>) -> Option<&'a str> {
     status
         .profiles
         .get(&id)
         .map(|profile| profile.name.as_str())
         .filter(|name| !name.trim().is_empty())
-        .or_else(|| artist.and_then(|artist| artist.name.as_deref()))
-        .map_or_else(|| format!("艺人 {id}"), str::to_owned)
+        .or_else(|| {
+            artist
+                .and_then(|artist| artist.name.as_deref())
+                .filter(|name| !name.trim().is_empty())
+        })
+}
+
+fn display_artist_name(id: u64, name: Option<&str>) -> Cow<'_, str> {
+    name.map_or_else(|| Cow::Owned(format!("艺人 {id}")), Cow::Borrowed)
 }
 
 fn escape(value: &str) -> String {
@@ -538,6 +606,7 @@ mod tests {
         };
         let status = Status {
             settings: Default::default(),
+            request_pacing: Default::default(),
             plan: None,
             manual_crawl: None,
             artists: vec![
@@ -560,7 +629,7 @@ mod tests {
                 (
                     3,
                     Some(Artist {
-                        name: Some("Zeta".into()),
+                        name: Some("legacy".into()),
                         concerts: vec![event(31, 200)],
                         ..Artist::default()
                     }),
@@ -573,7 +642,13 @@ mod tests {
                     }),
                 ),
             ],
-            profiles: HashMap::new(),
+            profiles: HashMap::from([(
+                3,
+                crate::concerts::ArtistProfile {
+                    name: "Zeta".into(),
+                    avatar: None,
+                },
+            )]),
             avatars: HashMap::new(),
             covers: HashMap::new(),
             locations: HashMap::new(),
@@ -581,7 +656,25 @@ mod tests {
             failed: 0,
             last_sent_ms: None,
         };
-        let html = render(status, "token", None, None, None, 100);
+        assert_eq!(
+            ordered_artist_names(&status),
+            [
+                ("3".into(), Some("Zeta")),
+                ("5".into(), Some("alpha")),
+                ("1".into(), None),
+                ("2".into(), None),
+                ("4".into(), None),
+            ]
+        );
+        let html = render(
+            status,
+            "token",
+            None,
+            None,
+            None,
+            100,
+            DashboardRevision::default(),
+        );
         let position = |id| html.find(&format!(r#"data-artist-id="{id}""#)).unwrap();
         assert!(
             position(2) < position(3)
@@ -591,6 +684,7 @@ mod tests {
         );
         assert_eq!(html.matches("class=\"show-badge\"").count(), 3);
         assert!(html.contains("aria-hidden=\"true\">2</span>"));
+        assert!(html.contains(r#"data-concert-artist-id="3">Zeta</p>"#));
         assert_eq!(html.matches("class=\"concert-card\"").count(), 4);
         assert!(!html.contains("/detail/41"));
     }
