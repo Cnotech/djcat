@@ -1,0 +1,26 @@
+services:
+  djcat:
+    image: djcat:local
+    build: .
+    platform: linux/arm64
+    restart: unless-stopped
+    environment:
+      DJCAT_WEB_BIND: 0.0.0.0:3000
+      WECOM_API_BASE: ${WECOM_API_BASE:-}
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_AGENT_SECRET: ${WECOM_AGENT_SECRET:-}
+      WECOM_TO_USER: ${WECOM_TO_USER:-}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /app/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - djcat-data:/app/data
+
+volumes:
+  djcat-data:

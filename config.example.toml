@@ -1,0 +1,5 @@
+[web]
+bind = "127.0.0.1:3000"
+
+[storage]
+path = "data/djcat.redb"

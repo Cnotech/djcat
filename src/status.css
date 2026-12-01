@@ -1,0 +1,116 @@
+:root {
+  color-scheme: light;
+  font-family: "Inter", "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  line-height: 1.5;
+  color: #171b2a;
+  background: #f5f6fa;
+  --ink: #171b2a;
+  --muted: #626a7d;
+  --accent: #b52d47;
+  --accent-dark: #962038;
+  --line: #e0e4ee;
+  --surface: #fff;
+  --radius: 1rem;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, h3, p { margin: 0; }
+button, input { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #bf3150; outline-offset: 4px; }
+.shell { width: min(70rem, calc(100% - 4rem)); margin-inline: auto; }
+.site-header { background: var(--surface); border-bottom: 1px solid var(--line); }
+.header-content { min-height: 4.75rem; display: flex; align-items: center; justify-content: space-between; }
+.brand { display: inline-flex; align-items: center; gap: .65rem; color: var(--ink); text-decoration: none; font-weight: 800; font-size: 1.35rem; letter-spacing: -.045em; }
+.brand-mark { width: 2.1rem; height: 2.1rem; display: grid; place-items: center; border-radius: .65rem; color: #fff; background: var(--accent); font-size: 1.15rem; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; cursor: pointer; min-height: 2.55rem; padding: .45rem .85rem; border: 1px solid transparent; border-radius: .58rem; font-size: .92rem; font-weight: 680; white-space: nowrap; text-decoration: none; }
+.button.outline { background: #fff; border-color: #d6dbe7; color: var(--ink); }
+.button.outline:hover:not(:disabled) { background: #f2f4f8; }
+.button.primary { background: var(--accent); color: #fff; }
+.button.primary:hover { background: var(--accent-dark); }
+.button:disabled { cursor: default; opacity: .5; }
+.gear { font-size: 1.12rem; line-height: 1; }
+
+main { padding-block: 2.5rem 3.75rem; }
+.page-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: .8rem 1.4rem; margin-bottom: 1.25rem; }
+.page-heading h1 { font-size: clamp(2.05rem, 5.5vw, 3.15rem); font-weight: 800; line-height: 1.12; letter-spacing: -.065em; }
+.subtitle { color: var(--muted); margin-top: .5rem; }
+.schedule-status { align-self: end; font-size: .9rem; color: var(--muted); font-weight: 550; font-variant-numeric: tabular-nums; }
+.concert-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.concert-card { min-width: 0; display: grid; grid-template-columns: minmax(5.9rem, 33%) minmax(0, 1fr); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: 0 3px 10px #101d3607; }
+.concert-card:only-child { grid-column: 1 / -1; grid-template-columns: minmax(9rem, 19%) minmax(0, 1fr); }
+.poster { aspect-ratio: 4 / 5; position: relative; overflow: hidden; display: grid; place-items: center; color: #ffd9e3; background: radial-gradient(ellipse at 78% 15%, #7a264b, #29203d 66%); }
+.poster span { font-size: clamp(1.8rem, 5vw, 3.3rem); }
+.poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #242334; }
+.concert-info { padding: 1.1rem 1.25rem; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.concert-artist { color: var(--accent); font-weight: 750; font-size: .95rem; overflow-wrap: anywhere; }
+.concert-info h2 { margin-top: .35rem; line-height: 1.35; font-size: clamp(1.02rem, 2.15vw, 1.55rem); letter-spacing: -.015em; overflow-wrap: anywhere; }
+.concert-meta { color: var(--muted); font-size: .95rem; margin-top: .6rem; overflow-wrap: anywhere; }
+.concert-meta p + p { margin-top: .2rem; }
+.concert-link { margin-top: .85rem; color: var(--accent); font-size: .95rem; text-underline-offset: .23rem; font-weight: 700; }
+.concert-link:hover { color: var(--accent-dark); }
+.live { background: #fdebf0; color: #982739; border-radius: .35rem; font-size: .86rem; padding: .08rem .45rem; margin-top: .65rem; font-weight: 650; }
+.empty { text-align: center; color: var(--muted); padding: 1.65rem .75rem; }
+.events-empty { background: #fff; border: 1px dashed #d7ddea; border-radius: var(--radius); padding-block: 2rem; }
+.empty-icon { color: var(--accent); display: block; font-size: 1.85rem; margin-bottom: .25rem; }
+
+.watchlist { margin-top: 2.1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.15rem 1.25rem 1.35rem; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: .7rem; flex-wrap: wrap; margin-bottom: .7rem; }
+.section-heading div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .7rem; }
+.section-heading h2 { font-size: 1.37rem; font-weight: 780; letter-spacing: -.04em; }
+.artist-total { color: var(--muted); font-size: .9rem; }
+.artist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: .45rem; padding: 0; margin: 0; list-style: none; }
+.artist-tile { position: relative; display: flex; align-items: center; flex-direction: column; gap: .48rem; min-width: 0; padding: .95rem .2rem .65rem; border-radius: .75rem; }
+.artist-tile:hover, .artist-tile:focus-within { background: #f7f8fc; }
+.avatar-wrap { position: relative; }
+.avatar { display: grid; place-items: center; position: relative; width: 4.3rem; height: 4.3rem; overflow: hidden; background: #eedff1; color: #6d396f; border-radius: 50%; font-size: 1.5rem; font-weight: 750; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.show-badge { position: absolute; top: -.22rem; right: -.33rem; min-width: 1.5rem; height: 1.5rem; padding: 0 .19rem; display: grid; place-items: center; border-radius: 1rem; background: #bc2847; color: #fff; border: 2px solid #fff; font-size: .75rem; font-variant-numeric: tabular-nums; line-height: 1; font-weight: 800; }
+.artist-name { max-width: 100%; text-align: center; font-size: .92rem; font-weight: 670; overflow-wrap: anywhere; }
+.artist-more { position: absolute; right: -.14rem; bottom: .25rem; display: grid; place-items: center; width: 1.68rem; height: 1.68rem; border-radius: .45rem; border: 1px solid var(--line); color: var(--muted); background: #fff; font-size: 1.07rem; line-height: 1; cursor: pointer; opacity: 0; }
+.artist-tile:hover .artist-more, .artist-more:focus-visible, .artist-more[aria-expanded="true"] { opacity: 1; }
+.artist-menu { position: absolute; top: calc(100% - .32rem); right: 0; z-index: 2; width: max-content; padding: .23rem; border-radius: .5rem; border: 1px solid var(--line); box-shadow: 0 7px 20px #171b2a26; background: #fff; }
+.artist-menu button { width: 100%; border: 0; border-radius: .32rem; color: #971f39; font-weight: 650; background: #fff; padding: .47rem .67rem; cursor: pointer; }
+.artist-menu button:hover, .artist-menu button:focus { background: #fcecf0; }
+
+.dialog { padding: 0; width: min(39rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--line); border-radius: 1.15rem; color: var(--ink); background: #fff; box-shadow: 0 18px 65px #171b2a55; }
+.dialog::backdrop { background: #171b2a75; }
+.small-dialog { width: min(26rem, calc(100% - 2rem)); }
+.dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--line); padding: .95rem 1.2rem; }
+.dialog-header h2 { font-size: 1.25rem; font-weight: 780; }
+.close-dialog { cursor: pointer; border: 0; border-radius: .45rem; width: 2.2rem; height: 2.2rem; color: var(--muted); background: #f0f2f7; line-height: 1; font-size: 1.35rem; }
+.close-dialog:hover { background: #e7ebf2; }
+.dialog-content { padding: 1.2rem; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .6rem; margin-top: .85rem; }
+.settings-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .25rem .75rem; margin-bottom: .7rem; }
+.settings-heading h3 { font-size: 1.02rem; }
+.settings-heading p, .settings-help { color: var(--muted); font-size: .9rem; }
+.wechat-section { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.dialog label { color: var(--ink); font-weight: 650; font-size: .93rem; }
+.schedule-fields { display: grid; grid-template-columns: 1.05fr .9fr 1.2fr; gap: .7rem; }
+.schedule-fields label { min-width: 0; }
+.dialog input:not([type="hidden"]) { display: block; width: 100%; min-height: 2.52rem; margin-top: .25rem; border: 1px solid #bcc5d5; border-radius: .45rem; color: var(--ink); background: #fff; padding: .4rem .5rem; }
+.remove-copy { overflow-wrap: anywhere; }
+.notice { color: #1d6146; background: #e7f5eb; border-radius: .5rem; padding: .55rem .75rem; margin-bottom: .7rem; }
+.notice.warning { color: #823b10; background: #fff0e1; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+@media (hover: none) { .artist-more { opacity: 1; } }
+@media (max-width: 50rem) {
+  .shell { width: calc(100% - 2rem); }
+  .concert-grid { grid-template-columns: 1fr; }
+  .concert-card, .concert-card:only-child { grid-template-columns: minmax(6rem, 23%) minmax(0, 1fr); }
+}
+@media (max-width: 31rem) {
+  .shell { width: calc(100% - 1.4rem); }
+  .header-content { min-height: 3.7rem; }
+  main { padding-top: 1.55rem; }
+  .concert-card, .concert-card:only-child { grid-template-columns: minmax(5.25rem, 30%) minmax(0, 1fr); }
+  .concert-info { padding: .75rem; }
+  .concert-meta { font-size: .88rem; }
+  .watchlist { margin-top: 1.25rem; padding: .82rem .68rem; }
+  .artist-grid { grid-template-columns: repeat(auto-fill, minmax(5.15rem, 1fr)); gap: .25rem; }
+  .avatar { width: 3.5rem; height: 3.5rem; }
+  .artist-more { bottom: .12rem; }
+  .schedule-fields { grid-template-columns: 1fr; }
+}

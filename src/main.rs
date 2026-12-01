@@ -1,0 +1,149 @@
+mod concerts;
+mod config;
+mod images;
+mod scheduler;
+mod store;
+mod web;
+mod wechat;
+
+use std::{env, num::NonZeroU64, path::Path, sync::Arc, thread};
+
+use anyhow::{Context, Result, anyhow, ensure};
+
+use crate::{
+    concerts::{Client, format_time},
+    config::Config,
+    store::{Settings, Store},
+    wechat::Gateway,
+};
+
+const DEFAULT_ARTIST_ID: &str = "747030";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let action = args.next();
+    match action.as_deref() {
+        Some("serve") => {
+            let path = args.next().unwrap_or_else(|| "config.toml".into());
+            ensure!(args.next().is_none(), "用法：djcat serve [config.toml]");
+            serve(Path::new(&path)).await
+        }
+        Some("--help" | "-h") => {
+            println!("用法：djcat [歌手 ID] 或 djcat serve [config.toml]");
+            Ok(())
+        }
+        _ => {
+            ensure!(args.next().is_none(), "用法：djcat [歌手 ID]");
+            let id: NonZeroU64 = action
+                .as_deref()
+                .unwrap_or(DEFAULT_ARTIST_ID)
+                .parse()
+                .context("歌手 ID 必须是正整数")?;
+            tokio::task::spawn_blocking(move || lookup(id.get())).await?
+        }
+    }
+}
+
+fn lookup(id: u64) -> Result<()> {
+    let timezone = chrono_tz::Asia::Shanghai;
+    let concerts = Client::new().fetch(id, |request| Ok(request()))??;
+    if concerts.is_empty() {
+        println!("歌手 {id} 的演出列表为空");
+        return Ok(());
+    }
+    println!("歌手 {id} 查到 {} 场演出（北京时间）", concerts.len());
+    for listing in concerts {
+        let concert = listing.concert;
+        println!("\n{}（演出 ID {}）", concert.title, concert.id);
+        println!("  开始 {}", format_time(concert.start_ms, timezone));
+        if let Some(end_ms) = concert.end_ms {
+            println!("  结束 {}", format_time(end_ms, timezone));
+        }
+        if let Some(address) = concert.address {
+            println!("  地点 {address}");
+        }
+        println!("  详情 {}", concert.url);
+    }
+    Ok(())
+}
+
+async fn serve(path: &Path) -> Result<()> {
+    let config = Config::load(path)?;
+    let gateway = Gateway::from_env().map_err(|error| error.to_string());
+    let gateway_error = gateway.as_ref().err().cloned();
+    let store = Arc::new(Store::open(
+        &config.storage.path,
+        &config.artist_ids,
+        Settings {
+            schedule: config.schedule,
+            wechat_enabled: config.wechat.enabled,
+        },
+    )?);
+    let image_directory = Arc::new(config.storage.path.with_file_name("images"));
+    let listener = tokio::net::TcpListener::bind(config.web.bind)
+        .await
+        .with_context(|| format!("无法监听 {}", config.web.bind))?;
+    let addr = listener.local_addr()?;
+    let (worker_errors, mut errors) = tokio::sync::mpsc::unbounded_channel();
+
+    let crawl_store = Arc::clone(&store);
+    let report = worker_errors.clone();
+    let crawl_thread = thread::Builder::new()
+        .name("网易云抓取".into())
+        .spawn(move || {
+            let result = scheduler::run(crawl_store).context("抓取任务停止");
+            let _ = report.send(result);
+        })?;
+
+    let notify_thread = if let Ok(gateway) = gateway {
+        let notify_store = Arc::clone(&store);
+        Some(
+            thread::Builder::new()
+                .name("企业微信通知".into())
+                .spawn(move || {
+                    let result = wechat::run(gateway, notify_store).context("通知任务停止");
+                    let _ = worker_errors.send(result);
+                })?,
+        )
+    } else {
+        None
+    };
+    let image_store = Arc::clone(&store);
+    let image_worker_directory = Arc::clone(&image_directory);
+    thread::Builder::new()
+        .name("图片缓存".into())
+        .spawn(move || {
+            if let Err(error) = images::run(image_store, &image_worker_directory) {
+                eprintln!("图片缓存任务停止：{error:#}");
+            }
+        })?;
+    let site = web::router(
+        store,
+        image_directory,
+        crawl_thread.thread().clone(),
+        notify_thread.as_ref().map(|worker| worker.thread().clone()),
+        gateway_error,
+    );
+
+    eprintln!("状态页监听 {addr}");
+    tokio::select! {
+        result = axum::serve(listener, site) => result.context("状态页服务出错"),
+        result = errors.recv() => result.unwrap_or_else(|| Err(anyhow!("后台任务意外退出"))),
+        result = shutdown_signal() => result,
+    }
+}
+
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = signal.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}

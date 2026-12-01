@@ -1,0 +1,210 @@
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
+
+use crate::{
+    concerts::Client,
+    config::Schedule,
+    store::{ImageKind, Plan, Store},
+};
+
+pub fn run(store: Arc<Store>) -> Result<()> {
+    let client = Client::new();
+    let mut next_request = Instant::now();
+    // When the previous process stopped during a request, apply a full gap
+    // from recovery since its exact completion time is unknown.
+    if store.request_in_flight()? {
+        finish_request(&store, &mut next_request)?;
+    }
+    loop {
+        let schedule = store.settings()?.schedule;
+        let mut plan = get_plan(&schedule, &store)?;
+        let remaining = plan.run_at_ms.saturating_sub(now_ms());
+        if remaining > 0 {
+            let wait = store.next_request_ms()?.saturating_sub(now_ms()).max(
+                next_request
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as i64,
+            );
+            let mut idle = remaining.min(60_000);
+            // Keep the daily crawl ahead of opportunistic image source lookups.
+            if remaining > 180_000 {
+                if wait == 0
+                    && let Some((kind, id)) = store.next_image_source_lookup(now_ms())?
+                {
+                    refresh_image_source(&client, &store, kind, id, &mut next_request)?;
+                    continue;
+                }
+                if wait > 0 {
+                    idle = idle.min(wait);
+                }
+            }
+            thread::park_timeout(Duration::from_millis(idle as u64));
+            continue;
+        }
+        if !plan.started {
+            // Recompute the plan if the machine slept past an entire day.
+            if today(&schedule).num_days_from_ce() > plan.day
+                || store.settings()?.schedule != schedule
+            {
+                continue;
+            }
+            plan.artist_ids = store.watchlist()?;
+            if plan.artist_ids.is_empty() {
+                thread::park_timeout(Duration::from_secs(60));
+                continue;
+            }
+            plan.started = true;
+            store.save_plan(&plan)?;
+        }
+        while let Some(&artist_id) = plan.artist_ids.get(plan.cursor) {
+            plan.cursor += 1;
+            if !store.is_watched(artist_id)? {
+                store.save_plan(&plan)?;
+                continue;
+            }
+            let result = client.fetch(artist_id, |request| {
+                paced_request(&store, artist_id, &mut next_request, request)
+            })?;
+            if !store.is_watched(artist_id)? {
+                store.save_plan(&plan)?;
+                continue;
+            }
+            let now_ms = now_ms();
+            match &result {
+                Ok(concerts) => eprintln!(
+                    "歌手 {artist_id} 的演出列表已更新，共 {} 条",
+                    concerts.len()
+                ),
+                Err(error) => eprintln!("歌手 {artist_id} 抓取失败：{error:#}"),
+            }
+            store.record_attempt(artist_id, result, now_ms, &plan)?;
+        }
+    }
+}
+
+fn refresh_image_source(
+    client: &Client,
+    store: &Store,
+    kind: ImageKind,
+    id: u64,
+    next: &mut Instant,
+) -> Result<()> {
+    match kind {
+        ImageKind::Artist => {
+            let result = paced_once(store, id, next, &mut || client.profile(id))?;
+            if let Err(error) = &result {
+                eprintln!("艺人 {id} 的头像资料查询失败：{error:#}");
+            }
+            store.record_profile(id, result.as_ref().ok(), now_ms())
+        }
+        ImageKind::Cover => {
+            let result = client.fetch(id, |request| paced_once(store, id, next, request))?;
+            if let Err(error) = &result {
+                eprintln!("艺人 {id} 的演出封面查询失败：{error:#}");
+            }
+            store.record_cover_lookup(id, result.as_deref().unwrap_or_default(), now_ms())
+        }
+    }
+}
+
+fn get_plan(schedule: &Schedule, store: &Store) -> Result<Plan> {
+    let today = today(schedule);
+    let today_key = today.num_days_from_ce();
+    let schedule_key = schedule.key();
+    let day = match store.plan()? {
+        Some(plan) if plan.started && plan.cursor >= plan.artist_ids.len() => {
+            today_key.max(plan.day.checked_add(1).context("调度日期溢出")?)
+        }
+        Some(plan) if plan.started => return Ok(plan),
+        Some(plan) if plan.day >= today_key => {
+            if plan.schedule_key == schedule_key {
+                return Ok(plan);
+            }
+            plan.day
+        }
+        _ => today_key,
+    };
+    let date = NaiveDate::from_num_days_from_ce_opt(day).context("无效的调度日期")?;
+    let jitter = rand::random_range(0..=i64::from(schedule.start_jitter_minutes) * 60);
+    let planned = date.and_time(schedule.daily_start) + chrono::Duration::seconds(jitter);
+    let timezone = schedule.timezone;
+    // The chosen local time may be skipped by a daylight-saving transition.
+    let run_at = (0..=180)
+        .find_map(|minute| {
+            timezone
+                .from_local_datetime(&(planned + chrono::Duration::minutes(minute)))
+                .earliest()
+        })
+        .context("无法确定当天的本地启动时间")?;
+    let plan = Plan {
+        day,
+        schedule_key,
+        run_at_ms: run_at.timestamp_millis(),
+        artist_ids: Vec::new(),
+        cursor: 0,
+        started: false,
+    };
+    store.save_plan(&plan)?;
+    Ok(plan)
+}
+
+fn today(schedule: &Schedule) -> NaiveDate {
+    Utc::now().with_timezone(&schedule.timezone).date_naive()
+}
+
+fn paced_request<T>(
+    store: &Store,
+    artist_id: u64,
+    next_request: &mut Instant,
+    request: &mut dyn FnMut() -> Result<T>,
+) -> Result<Result<T>> {
+    for attempt in 0..2 {
+        let result = paced_once(store, artist_id, next_request, request)?;
+        if result.is_ok() || attempt == 1 || !store.is_watched(artist_id)? {
+            return Ok(result);
+        }
+    }
+    unreachable!()
+}
+
+fn paced_once<T>(
+    store: &Store,
+    artist_id: u64,
+    next_request: &mut Instant,
+    request: &mut dyn FnMut() -> Result<T>,
+) -> Result<Result<T>> {
+    thread::sleep(next_request.saturating_duration_since(Instant::now()));
+    wait_until(store.next_request_ms()?);
+    if !store.begin_request(artist_id)? {
+        return Ok(Err(anyhow::anyhow!("艺人已从监控列表移除")));
+    }
+    let result = request();
+    finish_request(store, next_request)?;
+    Ok(result)
+}
+
+fn finish_request(store: &Store, next_request: &mut Instant) -> Result<()> {
+    let delay_ms = rand::random_range(61_000..=121_000);
+    *next_request = Instant::now() + Duration::from_millis(delay_ms);
+    store.finish_request(now_ms() + delay_ms as i64)
+}
+
+fn wait_until(timestamp_ms: i64) {
+    loop {
+        let remaining = timestamp_ms.saturating_sub(now_ms());
+        if remaining <= 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(remaining.min(60_000) as u64));
+    }
+}
+
+pub fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
