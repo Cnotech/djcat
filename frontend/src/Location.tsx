@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { MapPin } from 'lucide-react';
@@ -8,28 +8,42 @@ import { Card } from '@/components/ui/card';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import type { Concert, Coordinates, DashboardState } from './dashboard-types';
 
 const storageKey = 'djcat:my-location';
-const chinaView = [[3.5, 73], [54, 136]];
+const chinaView: L.LatLngBoundsExpression = [[3.5, 73], [54, 136]];
 
-function point(lat, lon, name = '') {
+export interface SavedLocation extends Coordinates {
+  name: string;
+}
+
+export interface LocationState {
+  position: SavedLocation | null;
+  temporary: boolean;
+  savePosition: (value: SavedLocation | null) => void;
+}
+
+type ConcertTiming = (concert: Concert, now: number) => string;
+
+function point(lat: number, lon: number, name: unknown = ''): SavedLocation | null {
   if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
   return { lat, lon, name: typeof name === 'string' ? name.trim().slice(0, 120) : '' };
 }
 
 function readPosition() {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    return saved ? point(saved.lat, saved.lon, saved.name) : null;
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<SavedLocation> | null;
+    return typeof saved?.lat === 'number' && typeof saved.lon === 'number'
+      ? point(saved.lat, saved.lon, saved.name) : null;
   } catch {
     return null;
   }
 }
 
-export function useLocation() {
+export function useLocation(): LocationState {
   const [position, setPosition] = useState(readPosition);
   const [temporary, setTemporary] = useState(false);
-  function savePosition(value) {
+  function savePosition(value: SavedLocation | null) {
     setPosition(value);
     try {
       if (value) localStorage.setItem(storageKey, JSON.stringify(value));
@@ -42,8 +56,8 @@ export function useLocation() {
   return { position, temporary, savePosition };
 }
 
-export function distanceLabel(origin, destination) {
-  const radians = degrees => degrees * Math.PI / 180;
+export function distanceLabel(origin: Coordinates, destination: Coordinates) {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
   const dLat = radians(destination.lat - origin.lat);
   const dLon = radians(destination.lon - origin.lon);
   const a = Math.sin(dLat / 2) ** 2 +
@@ -55,7 +69,7 @@ export function distanceLabel(origin, destination) {
   return '直线距离约 ' + km + ' 公里';
 }
 
-function positionMarker(map, position, showLabel) {
+function positionMarker(map: L.Map, position: Coordinates, showLabel: boolean) {
   const icon = L.divIcon({ className: 'map-position-marker', iconSize: [18, 18], iconAnchor: [9, 9] });
   const marker = L.marker([position.lat, position.lon], {
     icon, keyboard: false, interactive: false, zIndexOffset: 500,
@@ -68,7 +82,12 @@ function positionMarker(map, position, showLabel) {
   return marker;
 }
 
-function createMap(container, tileKey, setTileError, options) {
+function createMap(
+  container: HTMLElement,
+  tileKey: string,
+  setTileError: (failed: boolean) => void,
+  options?: L.MapOptions,
+) {
   const map = L.map(container, { scrollWheelZoom: true, zoomSnap: 0.5, minZoom: 1, maxZoom: 18, ...options });
   map.fitBounds(chinaView, { padding: [14, 14], animate: false });
   if (tileKey) {
@@ -77,7 +96,7 @@ function createMap(container, tileKey, setTileError, options) {
         '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=' + layer +
         '&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}' +
         '&tk=' + encodeURIComponent(tileKey);
-      const options = { minZoom: 1, maxZoom: 18 };
+      const options: L.TileLayerOptions = { minZoom: 1, maxZoom: 18 };
       if (layer === 'vec') options.attribution = '&copy; <a href="https://www.tianditu.gov.cn/">天地图</a>';
       const tiles = L.tileLayer(url, options);
       if (layer === 'vec') {
@@ -90,7 +109,7 @@ function createMap(container, tileKey, setTileError, options) {
   return map;
 }
 
-function popupContent(group, venue, position, getTiming) {
+function popupContent(group: Concert[], venue: Coordinates, position: SavedLocation | null, getTiming: ConcertTiming) {
   const root = document.createElement('div');
   root.className = 'map-popup';
   for (const event of group) {
@@ -115,13 +134,20 @@ function popupContent(group, venue, position, getTiming) {
   return root;
 }
 
-export function ConcertMap({ tileKey, concerts, order, locations, position, getTiming }) {
-  const container = useRef(null);
-  const map = useRef(null);
+export function ConcertMap({ tileKey, concerts, order, locations, position, getTiming }: {
+  tileKey: string;
+  concerts: DashboardState['content']['concerts'];
+  order: string[];
+  locations: DashboardState['locations'];
+  position: SavedLocation | null;
+  getTiming: ConcertTiming;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const map = useRef<L.Map>(null);
   const latestPosition = useRef(position);
   const [tileError, setTileError] = useState(false);
   const { venues, count, unknown } = useMemo(() => {
-    const venues = new Map();
+    const venues = new Map<string, { venue: Coordinates; events: Concert[] }>();
     let count = 0;
     let unknown = false;
     for (const id of order) {
@@ -140,6 +166,7 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
   }, [concerts, order, locations]);
 
   useEffect(() => {
+    if (!container.current) return;
     setTileError(false);
     const instance = createMap(container.current, tileKey, setTileError, { zoomControl: false });
     map.current = instance;
@@ -147,6 +174,7 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
   }, [tileKey]);
 
   useEffect(() => {
+    if (!map.current) return;
     const markers = L.featureGroup().addTo(map.current);
     for (const { venue, events } of venues.values()) {
       const icon = L.divIcon({
@@ -158,14 +186,14 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
       marker.getElement()?.setAttribute('aria-label', events.length === 1 ? title : title + '等 ' + events.length + ' 场演出');
       marker.bindPopup(() => popupContent(events, venue, latestPosition.current, getTiming), { maxHeight: 260 });
     }
-    return () => markers.remove();
+    return () => { markers.remove(); };
   }, [venues, tileKey, getTiming]);
 
   useEffect(() => {
     latestPosition.current = position;
-    if (!position) return;
+    if (!position || !map.current) return;
     const marker = positionMarker(map.current, position, true);
-    return () => marker.remove();
+    return () => { marker.remove(); };
   }, [position, tileKey]);
 
   let summary = unknown ? '正在补齐场馆坐标' : '暂无可标注的演出';
@@ -186,7 +214,18 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
   </section>;
 }
 
-async function findPlaces(query, tileKey, signal) {
+interface PlaceSearchRow {
+  lonlat?: unknown;
+  name?: unknown;
+  address?: unknown;
+}
+
+interface PlaceSearchMatch {
+  location: SavedLocation;
+  address: string;
+}
+
+async function findPlaces(query: string, tileKey: string, signal: AbortSignal): Promise<PlaceSearchMatch[]> {
   const url = new URL('https://api.tianditu.gov.cn/v2/search');
   url.search = new URLSearchParams({
     postStr: JSON.stringify({
@@ -194,10 +233,14 @@ async function findPlaces(query, tileKey, signal) {
     }),
     type: 'query',
     tk: tileKey,
-  });
+  }).toString();
   const response = await fetch(url, { signal, credentials: 'omit' });
   if (!response.ok) throw new Error('地点搜索失败');
-  const data = await response.json();
+  const data = await response.json() as {
+    status?: { infocode?: number | string };
+    pois?: PlaceSearchRow[];
+    area?: PlaceSearchRow | null;
+  };
   if (Number(data.status?.infocode) !== 1000) throw new Error('地点搜索失败');
   const places = Array.isArray(data.pois) ? data.pois.slice() : [];
   if (data.area) places.push(data.area);
@@ -212,13 +255,18 @@ async function findPlaces(query, tileKey, signal) {
   return matches;
 }
 
-function LocationPicker({ tileKey, position, onConfirm }) {
-  const container = useRef(null);
-  const map = useRef(null);
-  const [draft, setDraft] = useState(null);
+function LocationPicker({ tileKey, position, onConfirm }: {
+  tileKey: string;
+  position: SavedLocation | null;
+  onConfirm: (draft: SavedLocation) => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const map = useRef<L.Map>(null);
+  const [draft, setDraft] = useState<SavedLocation | null>(null);
   const [tileError, setTileError] = useState(false);
 
   useEffect(() => {
+    if (!container.current) return;
     const instance = createMap(container.current, tileKey, setTileError);
     map.current = instance;
     if (position) instance.setView([position.lat, position.lon], 12);
@@ -226,14 +274,14 @@ function LocationPicker({ tileKey, position, onConfirm }) {
       const { lat, lng } = event.latlng.wrap();
       setDraft(point(lat, lng, '地图选点'));
     });
-    return () => instance.remove();
+    return () => { instance.remove(); map.current = null; };
   }, [tileKey, position]);
 
   useEffect(() => {
     const coordinate = draft || position;
-    if (!coordinate) return;
+    if (!coordinate || !map.current) return;
     const marker = positionMarker(map.current, coordinate, false);
-    return () => marker.remove();
+    return () => { marker.remove(); };
   }, [draft, position, tileKey]);
 
   return <Card id="picker-panel" className="mt-3 gap-2 p-3 shadow-none">
@@ -242,18 +290,18 @@ function LocationPicker({ tileKey, position, onConfirm }) {
       <p className="settings-help" id="picker-feedback" role="status">
         {draft ? '已标记位置，确认后应用。' : '点击地图标记你的位置，再确认。'}
       </p>
-      <Button type="button" disabled={!draft} onClick={() => onConfirm(draft)}>使用此位置</Button>
+      <Button type="button" disabled={!draft} onClick={() => { if (draft) onConfirm(draft); }}>使用此位置</Button>
     </div>
     {tileError && <StatusAlert warning>底图暂时无法加载，请检查网络或 Key 配置。</StatusAlert>}
   </Card>;
 }
 
-export function LocationSettings({ location, tileKey }) {
+export function LocationSettings({ location, tileKey }: { location: LocationState; tileKey: string }) {
   const { position, temporary, savePosition } = location;
-  const searchInput = useRef(null);
-  const pickerButton = useRef(null);
-  const request = useRef(null);
-  const [search, setSearch] = useState({});
+  const searchInput = useRef<HTMLInputElement>(null);
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  const request = useRef<AbortController>(null);
+  const [search, setSearch] = useState<{ loading?: boolean; message?: string; places?: PlaceSearchMatch[] }>({});
   const [picker, setPicker] = useState(false);
   useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
@@ -263,9 +311,9 @@ export function LocationSettings({ location, tileKey }) {
     setSearch({});
   }
 
-  async function searchPlaces(event) {
+  async function searchPlaces(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const query = searchInput.current.value.trim();
+    const query = searchInput.current?.value.trim();
     if (!query || !tileKey) return;
     clearSearch();
     setPicker(false);
@@ -291,7 +339,7 @@ export function LocationSettings({ location, tileKey }) {
       </p></div>
       {position && <Button variant="link" size="sm" className="h-auto px-0" type="button" onClick={() => {
         savePosition(null);
-        searchInput.current.focus();
+        searchInput.current?.focus();
       }}>清除位置</Button>}
     </div>
     <form className="place-search" onSubmit={searchPlaces}>
@@ -307,13 +355,13 @@ export function LocationSettings({ location, tileKey }) {
       </Field>
     </form>
     {search.message && <p className="settings-help search-feedback" role="status">{search.message}</p>}
-    {search.places?.length > 0 && <ul className="search-results">
+    {search.places && search.places.length > 0 && <ul className="search-results">
       {search.places.map(({ location: place, address }, index) => <li key={index}>
         <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
           type="button" onClick={() => {
             savePosition(place);
             clearSearch();
-            searchInput.current.focus();
+            searchInput.current?.focus();
           }}>
           {place.name}
           {address && address !== place.name && <span className="text-xs text-muted-foreground">{address}</span>}
@@ -330,7 +378,7 @@ export function LocationSettings({ location, tileKey }) {
     {picker && <LocationPicker tileKey={tileKey} position={position} onConfirm={draft => {
       savePosition(draft);
       setPicker(false);
-      pickerButton.current.focus();
+      pickerButton.current?.focus();
     }} />}
     {!tileKey && <StatusAlert className="mt-3">配置天地图 Key 后即可搜索地点和地图选点。</StatusAlert>}
   </>;

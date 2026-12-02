@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { StatusAlert } from '@/components/status-alert';
 import {
@@ -12,16 +12,39 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { readJson } from './dashboard.js';
-import { LocationSettings } from './Location.jsx';
+import { readJson } from './dashboard';
+import type { ArtistSearchResult, CrawlSchedule, DashboardState, FormFeedback } from './dashboard-types';
+import { LocationSettings, type LocationState } from './Location';
 
-function Feedback({ value }) {
+export type MutateDashboard = (
+  event: FormEvent<HTMLFormElement>,
+  path: string,
+  complete?: (notice: string, fields: URLSearchParams) => void,
+) => Promise<void>;
+
+interface DialogFeedback {
+  feedback?: FormFeedback;
+  onClose: () => void;
+}
+
+interface DashboardDialogProps extends DialogFeedback {
+  mutate: MutateDashboard;
+  busy: string | null;
+}
+
+function Feedback({ value }: { value?: FormFeedback }) {
   return <div aria-live="polite">
     {value && <StatusAlert warning={value.warning} className="mb-4">{value.message}</StatusAlert>}
   </div>;
 }
 
-function FormDialog({ id, title, wide, feedback, initialFocus, onClose, children }) {
+function FormDialog({ id, title, wide, feedback, initialFocus, onClose, children }: DialogFeedback & {
+  id: string;
+  title: string;
+  wide?: boolean;
+  initialFocus?: RefObject<HTMLInputElement | HTMLButtonElement | null>;
+  children: ReactNode;
+}) {
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent id={id} showCloseButton={false} aria-describedby={undefined}
       className={'max-h-[calc(100dvh-2rem)] overflow-y-auto ' + (wide ? 'sm:max-w-[39rem]' : 'sm:max-w-[26rem]')}
@@ -56,10 +79,12 @@ const scheduleFields = [
     { name: 'request_min_seconds', label: '最短请求间隔（秒）', type: 'number' },
     { name: 'request_jitter_seconds', label: '随机追加上限（秒）', type: 'number' },
   ],
-];
+] as const;
 
-function ScheduleSettings({ state, mutate, busy }) {
-  const [draft, setDraft] = useState({});
+function ScheduleSettings({ state, mutate, busy }: Pick<DashboardDialogProps, 'mutate' | 'busy'> & {
+  state: DashboardState;
+}) {
+  const [draft, setDraft] = useState<Partial<Record<keyof CrawlSchedule, string>>>({});
   const schedulePath = '/settings/schedule';
   const manualPath = schedulePath + '/run';
 
@@ -102,10 +127,16 @@ function ScheduleSettings({ state, mutate, busy }) {
   </>;
 }
 
-export function SettingsDialog({ state, location, mutate, busy, initialTab, ...dialog }) {
+export type SettingsTab = 'schedule' | 'location' | 'wechat';
+
+export function SettingsDialog({ state, location, mutate, busy, initialTab, ...dialog }: DashboardDialogProps & {
+  state: DashboardState;
+  location: LocationState;
+  initialTab?: SettingsTab;
+}) {
   const { wechat } = state;
-  const wechatToggle = useRef(null);
-  const wechatForm = useRef(null);
+  const wechatToggle = useRef<HTMLButtonElement>(null);
+  const wechatForm = useRef<HTMLFormElement>(null);
 
   return <FormDialog id="settings" title="运行设置" wide
     initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
@@ -129,7 +160,7 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, ...d
             <input type="hidden" name="enabled" value={String(!wechat.enabled)} />
             <Switch ref={wechatToggle} type="button" checked={wechat.enabled}
               aria-labelledby="wechat-notifications-label" disabled={wechat.disabled || busy === '/settings/wechat'}
-              onCheckedChange={() => wechatForm.current.requestSubmit()} />
+              onCheckedChange={() => wechatForm.current?.requestSubmit()} />
           </form>
         </div>
         <p className="settings-help">{wechat.details}</p>
@@ -138,13 +169,13 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, ...d
   </FormDialog>;
 }
 
-export function AddArtistDialog({ csrf, busy, mutate, ...dialog }) {
+export function AddArtistDialog({ csrf, busy, mutate, ...dialog }: DashboardDialogProps & { csrf: string }) {
   const [artistId, setArtistId] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [search, setSearch] = useState({});
-  const request = useRef(null);
-  const searchInput = useRef(null);
-  const addButton = useRef(null);
+  const [search, setSearch] = useState<{ loading?: boolean; message?: string; artists?: ArtistSearchResult[] }>({});
+  const request = useRef<AbortController>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
   function clearSearch() {
@@ -153,7 +184,7 @@ export function AddArtistDialog({ csrf, busy, mutate, ...dialog }) {
     setSearch({});
   }
 
-  async function searchArtists(event) {
+  async function searchArtists(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!keyword.trim() || search.loading) return;
     clearSearch();
@@ -161,7 +192,7 @@ export function AddArtistDialog({ csrf, busy, mutate, ...dialog }) {
     request.current = pending;
     setSearch({ loading: true, message: '正在搜索网易云艺人…' });
     try {
-      const artists = await readJson('/artists/search', {
+      const artists = await readJson<ArtistSearchResult[]>('/artists/search', {
         method: 'POST',
         body: new URLSearchParams({ csrf, keyword: keyword.trim() }),
         signal: AbortSignal.any([pending.signal, AbortSignal.timeout(20000)]),
@@ -188,14 +219,14 @@ export function AddArtistDialog({ csrf, busy, mutate, ...dialog }) {
       </Field>
     </form>
     <p className="settings-help search-feedback" role="status">{search.message}</p>
-    {search.artists?.length > 0 && <ul className="search-results" aria-label="艺人搜索结果">
+    {search.artists && search.artists.length > 0 && <ul className="search-results" aria-label="艺人搜索结果">
       {search.artists.map(artist => <li key={artist.id}>
         <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
           type="button" onClick={() => {
             setArtistId(artist.id);
             setKeyword(artist.name);
             clearSearch();
-            addButton.current.focus({ preventScroll: true });
+            addButton.current?.focus({ preventScroll: true });
           }}>
           {artist.name}
           <span className="text-xs text-muted-foreground">
@@ -218,7 +249,10 @@ export function AddArtistDialog({ csrf, busy, mutate, ...dialog }) {
   </FormDialog>;
 }
 
-export function RemoveArtistDialog({ artist, id, mutate, busy, feedback, onClose }) {
+export function RemoveArtistDialog({ artist, id, mutate, busy, feedback, onClose }: DashboardDialogProps & {
+  artist: string;
+  id: string;
+}) {
   const path = '/artists/' + id + '/remove';
   return <AlertDialog open onOpenChange={open => { if (!open) onClose(); }}>
     <AlertDialogContent id="remove-artist" className="sm:max-w-[26rem]"

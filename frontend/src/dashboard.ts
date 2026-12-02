@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DashboardDelta, DashboardSnapshot, DashboardState, FormFeedback } from './dashboard-types';
 
-export async function readJson(path, options) {
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super('请求失败');
+    this.status = status;
+  }
+}
+
+export async function readJson<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     cache: 'no-store',
     redirect: 'error',
@@ -8,16 +18,20 @@ export async function readJson(path, options) {
     ...options,
   });
   if (!response.ok) {
-    throw Object.assign(new Error('请求失败'), { status: response.status });
+    throw new HttpError(response.status);
   }
-  return response.json();
+  return response.json() as Promise<T>;
 }
 
-function mergeState(previous, changes) {
-  const state = { ...previous };
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeState(previous: unknown, changes: Record<string, unknown>): Record<string, unknown> {
+  const state = isObject(previous) ? { ...previous } : {};
   for (const [key, value] of Object.entries(changes)) {
     if (value === null) delete state[key];
-    else if (typeof value === 'object' && !Array.isArray(value)) {
+    else if (isObject(value)) {
       state[key] = mergeState(state[key], value);
     } else state[key] = value;
   }
@@ -25,11 +39,11 @@ function mergeState(previous, changes) {
 }
 
 export function useDashboard() {
-  const current = useRef();
-  const [dashboard, setDashboard] = useState();
+  const current = useRef<DashboardSnapshot | undefined>(undefined);
+  const [dashboard, setDashboard] = useState<DashboardSnapshot>();
   const [failed, setFailed] = useState(false);
 
-  const accept = useCallback(frame => {
+  const accept = useCallback((frame: DashboardSnapshot) => {
     const previous = current.current;
     if (previous?.csrf === frame.csrf && previous.revision > frame.revision) return;
     current.current = frame;
@@ -40,11 +54,11 @@ export function useDashboard() {
   const refresh = useCallback(async (signal = AbortSignal.timeout(10000)) => {
     const before = current.current;
     try {
-      const frame = await readJson('/api/dashboard', { signal });
+      const frame = await readJson<DashboardSnapshot>('/api/dashboard', { signal });
       if (current.current === before || current.current?.csrf === frame.csrf) accept(frame);
       return frame;
     } catch (error) {
-      if (!current.current && error.name !== 'AbortError') setFailed(true);
+      if (!current.current && !(error instanceof Error && error.name === 'AbortError')) setFailed(true);
     }
   }, [accept]);
 
@@ -54,21 +68,23 @@ export function useDashboard() {
     refresh(signal);
     const endpoint = new URL('/media-status', location.href);
     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let socket;
-    let timer;
+    let socket: WebSocket;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = 500;
     let stopped = false;
 
     function connect() {
       socket = new WebSocket(endpoint);
-      let snapshot;
+      let snapshot: DashboardSnapshot | undefined;
       socket.onmessage = event => {
         if (stopped) return;
         try {
-          const frame = JSON.parse(event.data);
+          const frame = JSON.parse(event.data) as DashboardSnapshot | DashboardDelta;
           if (frame.type === 'snapshot') snapshot = frame;
           else if (frame.type === 'delta' && snapshot && frame.base === snapshot.revision && frame.revision > frame.base) {
-            snapshot = { ...snapshot, revision: frame.revision, state: mergeState(snapshot.state, frame.changes) };
+            // The backend sends deltas against the previous complete dashboard state.
+            const state = mergeState(snapshot.state, frame.changes) as unknown as DashboardState;
+            snapshot = { ...snapshot, revision: frame.revision, state };
           } else throw new Error('WebSocket 需要重新同步');
           accept(snapshot);
           delay = 500;
@@ -114,6 +130,8 @@ const warnings = new Set([
   'artist-invalid', 'schedule-invalid', 'schedule-pacing-invalid', 'schedule-run-empty', 'wechat-unavailable',
 ]);
 
-export function noticeFeedback(notice) {
-  if (Object.hasOwn(messages, notice)) return { message: messages[notice], warning: warnings.has(notice) };
+export function noticeFeedback(notice: string): FormFeedback | undefined {
+  if (Object.hasOwn(messages, notice)) {
+    return { message: messages[notice as keyof typeof messages], warning: warnings.has(notice) };
+  }
 }

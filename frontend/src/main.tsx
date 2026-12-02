@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEventHandler, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setNonce } from 'get-nonce';
 import { Ellipsis, Plus, Settings, Trash2 } from 'lucide-react';
@@ -12,10 +12,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { artistName, cachedImageUrl, ConcertFeed, concertTiming } from './Concerts.jsx';
-import { noticeFeedback, readJson, useDashboard } from './dashboard.js';
-import { AddArtistDialog, RemoveArtistDialog, SettingsDialog } from './Dialogs.jsx';
-import { ConcertMap, useLocation } from './Location.jsx';
+import { artistName, cachedImageUrl, ConcertFeed, concertTiming } from './Concerts';
+import { HttpError, noticeFeedback, readJson, useDashboard } from './dashboard';
+import type { ArtistTileData, CrawlIndicator, DashboardSnapshot, DashboardState, FormFeedback } from './dashboard-types';
+import { AddArtistDialog, RemoveArtistDialog, SettingsDialog, type MutateDashboard, type SettingsTab } from './Dialogs';
+import { ConcertMap, useLocation } from './Location';
 import './status.css';
 
 const artistChanges = new Set(['artist-added', 'artist-removed', 'artist-missing']);
@@ -23,6 +24,10 @@ const dashboardChanges = new Set([
   ...artistChanges, 'schedule-saved', 'schedule-run-queued', 'schedule-run-busy', 'schedule-run-empty',
   'wechat-enabled', 'wechat-paused',
 ]);
+
+type DashboardDialog = (
+  { type: 'settings'; tab?: SettingsTab } | { type: 'add' } | { type: 'remove'; id: string }
+) & { opener?: HTMLElement | null };
 
 function useClock() {
   const [now, setNow] = useState(Date.now);
@@ -38,8 +43,15 @@ function useClock() {
   return now;
 }
 
-function ArtistTile({ id, name, tile, avatar, indicator, remove }) {
-  const toggle = useRef(null);
+function ArtistTile({ id, name, tile, avatar, indicator, remove }: {
+  id: string;
+  name: string;
+  tile: ArtistTileData;
+  avatar?: string;
+  indicator?: CrawlIndicator;
+  remove: (id: string, opener: HTMLButtonElement | null) => void;
+}) {
+  const toggle = useRef<HTMLButtonElement>(null);
   const openingRemoval = useRef(false);
 
   function selectRemoval() {
@@ -47,7 +59,7 @@ function ArtistTile({ id, name, tile, avatar, indicator, remove }) {
     remove(id, toggle.current);
   }
 
-  function menuClosed(event) {
+  function menuClosed(event: Event) {
     if (!openingRemoval.current) return;
     event.preventDefault();
     openingRemoval.current = false;
@@ -93,7 +105,11 @@ function ArtistTile({ id, name, tile, avatar, indicator, remove }) {
   </ContextMenu>;
 }
 
-function Watchlist({ state, openDialog, addButton }) {
+function Watchlist({ state, openDialog, addButton }: {
+  state: DashboardState;
+  openDialog: (next: DashboardDialog) => void;
+  addButton: RefObject<HTMLButtonElement | null>;
+}) {
   const { watchlist_order: order } = state;
   return <section id="watchlist" aria-labelledby="watchlist-title">
     <Card className="watchlist gap-0">
@@ -115,7 +131,10 @@ function Watchlist({ state, openDialog, addButton }) {
   </section>;
 }
 
-function Header({ openSettings, settingsButton }) {
+function Header({ openSettings, settingsButton }: {
+  openSettings?: MouseEventHandler<HTMLButtonElement>;
+  settingsButton?: RefObject<HTMLButtonElement | null>;
+}) {
   return <header className="site-header">
     <div className="shell header-content">
       <a className="brand" href="/" aria-label="DJCat 首页"><span className="brand-mark" aria-hidden="true">♪</span>DJCat</a>
@@ -125,22 +144,25 @@ function Header({ openSettings, settingsButton }) {
   </header>;
 }
 
-function Management({ dashboard, refresh }) {
+function Management({ dashboard, refresh }: {
+  dashboard: DashboardSnapshot;
+  refresh: () => Promise<DashboardSnapshot | undefined>;
+}) {
   const { csrf, state } = dashboard;
   const locationState = useLocation();
   const now = useClock();
-  const activeDialog = useRef(null);
-  const settingsButton = useRef(null);
-  const addButton = useRef(null);
-  const toastTimer = useRef(null);
-  const pending = useRef(null);
+  const activeDialog = useRef<DashboardDialog>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pending = useRef<string>(null);
   const initialLink = useRef(false);
-  const [modal, setModal] = useState(null);
-  const [feedback, setFeedback] = useState();
-  const [toast, setToast] = useState();
-  const [busy, setBusy] = useState(null);
+  const [modal, setModal] = useState<DashboardDialog | null>(null);
+  const [feedback, setFeedback] = useState<FormFeedback>();
+  const [toast, setToast] = useState<FormFeedback>();
+  const [busy, setBusy] = useState<string | null>(null);
 
-  function openDialog(next, result) {
+  function openDialog(next: DashboardDialog, result?: FormFeedback) {
     activeDialog.current = next;
     setModal(next);
     setFeedback(result);
@@ -154,7 +176,7 @@ function Management({ dashboard, refresh }) {
     });
   }
 
-  function showToast(result) {
+  function showToast(result: FormFeedback) {
     clearTimeout(toastTimer.current);
     setToast(result);
     toastTimer.current = setTimeout(() => setToast(undefined), 4000);
@@ -179,18 +201,21 @@ function Management({ dashboard, refresh }) {
     }
   }, []);
 
-  async function mutate(event, path, complete) {
+  const mutate: MutateDashboard = async (event, path, complete) => {
     event.preventDefault();
     if (pending.current) {
       setFeedback({ message: '正在保存，请稍候。' });
       return;
     }
     const submittedFrom = activeDialog.current;
-    const fields = new URLSearchParams(new FormData(event.currentTarget));
+    const fields = new URLSearchParams();
+    for (const [name, value] of new FormData(event.currentTarget)) {
+      if (typeof value === 'string') fields.append(name, value);
+    }
     fields.set('csrf', csrf);
-    const submitter = event.nativeEvent.submitter;
-    const restoreFocus = document.activeElement === submitter;
-    function report(result) {
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const restoreFocus = submitter instanceof HTMLButtonElement && document.activeElement === submitter;
+    function report(result: FormFeedback) {
       if (activeDialog.current === submittedFrom) setFeedback(result);
       else showToast(result);
     }
@@ -198,7 +223,9 @@ function Management({ dashboard, refresh }) {
     setBusy(path);
     setFeedback(undefined);
     try {
-      const { notice } = await readJson(path, { method: 'POST', body: fields, signal: AbortSignal.timeout(20000) });
+      const { notice } = await readJson<{ notice: string }>(path, {
+        method: 'POST', body: fields, signal: AbortSignal.timeout(20000),
+      });
       const result = noticeFeedback(notice);
       if (!result) throw new Error('缺少保存结果');
       if (dashboardChanges.has(notice)) await refresh();
@@ -210,11 +237,12 @@ function Management({ dashboard, refresh }) {
         showToast(result);
       } else report(result);
     } catch (error) {
+      const invalidForm = error instanceof HttpError && error.status === 403;
       report({
-        message: error.status === 403 ? '表单已失效，请重试。' : '暂时无法保存或更新页面，请稍后重试。',
+        message: invalidForm ? '表单已失效，请重试。' : '暂时无法保存或更新页面，请稍后重试。',
         warning: true,
       });
-      if (error.status === 403) await refresh();
+      if (invalidForm) await refresh();
     } finally {
       pending.current = null;
       setBusy(null);
@@ -225,7 +253,7 @@ function Management({ dashboard, refresh }) {
         }
       });
     }
-  }
+  };
 
   const { content } = state;
   const dialog = { onClose: () => closeDialog(), feedback, mutate, busy };
@@ -273,6 +301,7 @@ function App() {
   </TooltipProvider>;
 }
 
-const nonce = document.querySelector('meta[name="djcat-style-nonce"]')?.nonce;
+const nonce = document.querySelector<HTMLMetaElement>('meta[name="djcat-style-nonce"]')?.nonce;
 if (nonce && !import.meta.env.DEV) setNonce(nonce);
-createRoot(document.getElementById('root')).render(<App />);
+const root = document.getElementById('root');
+if (root) createRoot(root).render(<App />);

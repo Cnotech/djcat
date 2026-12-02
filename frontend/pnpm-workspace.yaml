@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+  fsevents: true
+# These exact versions were already locked before the pnpm migration.
+minimumReleaseAgeExclude:
+  - lucide-react@1.86.0
+  - tailwind-merge@3.7.3

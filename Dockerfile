@@ -1,9 +1,13 @@
+FROM --platform=$BUILDPLATFORM ghcr.io/pnpm/pnpm:12.26.0 AS pnpm
+
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS frontend
 WORKDIR /build/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+COPY --from=pnpm /opt/pnpm /opt/pnpm
+ENV PATH="/opt/pnpm:$PATH"
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend ./
-RUN npm run build
+RUN pnpm run build
 
 FROM rust:1.100.1-trixie AS build
 WORKDIR /build

@@ -2,22 +2,23 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Music } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
-import { distanceLabel } from './Location.jsx';
-import { samplePosterPalette } from './poster.js';
+import { distanceLabel, type SavedLocation } from './Location';
+import type { Concert, Coordinates, DashboardState } from './dashboard-types';
+import { samplePosterPalette } from './poster';
 
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'always' });
 const dayMs = 86400000;
-const concertTimeUnits = [
+const concertTimeUnits: [Intl.RelativeTimeFormatUnit, number][] = [
   ['year', 365 * dayMs], ['month', 30 * dayMs], ['day', dayMs],
   ['hour', 3600000], ['minute', 60000],
 ];
-const posterPalettes = new Map();
+const posterPalettes = new Map<string, ReturnType<typeof samplePosterPalette>>();
 
-export function artistName(state, id) {
+export function artistName(state: DashboardState, id: string) {
   return state.artist_names[id] ?? '艺人 ' + id;
 }
 
-export function concertTiming(concert, now) {
+export function concertTiming(concert: Concert, now: number) {
   const remaining = concert.start_ms - now;
   if (remaining <= 0) {
     if (concert.end_ms === undefined) return '已开始';
@@ -27,11 +28,15 @@ export function concertTiming(concert, now) {
   return unit ? relativeTime.format(Math.floor(remaining / unit[1]), unit[0]) : '即将开始';
 }
 
-export function cachedImageUrl(kind, id, file) {
+export function cachedImageUrl(kind: 'artist' | 'cover', id: string, file?: string) {
   if (file) return '/images/' + kind + '/' + id + '/' + encodeURIComponent(file);
 }
 
-function CachedImage({ id, file, onReady }) {
+function CachedImage({ id, file, onReady }: {
+  id: string;
+  file?: string;
+  onReady?: (picture: HTMLImageElement | null) => void;
+}) {
   const [loaded, setLoaded] = useState(false);
   if (!file) return null;
   const path = cachedImageUrl('cover', id, file);
@@ -40,15 +45,24 @@ function CachedImage({ id, file, onReady }) {
     onLoad={event => { setLoaded(true); onReady?.(event.currentTarget); }} />;
 }
 
-function ConcertCard({ id, concert, cover, artist, coordinates, position, now }) {
-  const card = useRef(null);
+function ConcertCard({ id, concert, cover, artist, coordinates, position, now }: {
+  id: string;
+  concert: Concert;
+  cover?: string;
+  artist: string;
+  coordinates?: Coordinates | false;
+  position: SavedLocation | null;
+  now: number;
+}) {
+  const card = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => {
-    card.current.style.removeProperty('--cover-tone');
-    card.current.style.removeProperty('--cover-light');
+    card.current?.style.removeProperty('--cover-tone');
+    card.current?.style.removeProperty('--cover-light');
   }, [cover]);
 
-  function themePoster(picture) {
-    const style = card.current.style;
+  function themePoster(picture: HTMLImageElement | null) {
+    const style = card.current?.style;
+    if (!style) return;
     style.removeProperty('--cover-tone');
     style.removeProperty('--cover-light');
     if (!picture?.naturalWidth) return;
@@ -91,7 +105,11 @@ function ConcertCard({ id, concert, cover, artist, coordinates, position, now })
   </Card>;
 }
 
-export function ConcertFeed({ state, position, now }) {
+export function ConcertFeed({ state, position, now }: {
+  state: DashboardState;
+  position: SavedLocation | null;
+  now: number;
+}) {
   const { content, watchlist_order: watchlist } = state;
   const empty = watchlist.length === 0 ? '添加你想关注的艺人，DJCat 会在下一轮查询演出。'
     : content.fetched_artists === 0 ? '等待首次抓取，找到的演出会显示在这里。'

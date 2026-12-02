@@ -11,16 +11,16 @@ Copy-Item config.example.toml config.toml
 cargo run --locked -- serve
 ```
 
-安装 Node.js 22.12+（推荐 24），再在第二个终端运行。
+前端使用 Node.js 24 和 pnpm 12。如果还没有 pnpm 12，可以用 `npm install --global pnpm@12.26.0` 安装项目锁定的版本。然后在项目根目录的第二个终端运行。
 
 ```powershell
-npm --prefix frontend ci
-npm --prefix frontend run dev
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend run dev
 ```
 
 打开 [Vite 开发页](http://127.0.0.1:5173/)。React 界面支持热更新。Vite 把数据接口、艺人和设置操作、图片以及 `/media-status` WebSocket 代理到 Axum（默认 `127.0.0.1:3000`），并保留浏览器使用的 `Host`。如果修改了后端监听地址，可在启动 Vite 前设置 `$env:DJCAT_DEV_BACKEND = 'http://127.0.0.1:3001'`。
 
-页面使用 shadcn/ui 和 Tailwind CSS。通用组件在 `frontend/src/components/ui`，主题颜色和页面布局在 `frontend/src/status.css`。
+页面使用 TypeScript、shadcn/ui 和 Tailwind CSS。通用组件在 `frontend/src/components/ui`，主题颜色和页面布局在 `frontend/src/status.css`。可以单独运行 `pnpm --dir frontend run typecheck` 检查类型。
 
 Rust 服务启动时会加载配置文件同目录下的 `.env`。已有的进程环境变量优先，修改 `.env` 后需重启 Rust 服务。天地图的浏览器应用域名限制需允许实际访问管理页的地址。
 
@@ -29,12 +29,12 @@ Rust 服务启动时会加载配置文件同目录下的 `.env`。已有的进�
 使用同一个 Rust 服务提供前端和接口。在项目根目录运行以下命令，然后打开 [管理页](http://127.0.0.1:3000/)。
 
 ```powershell
-npm --prefix frontend ci
-npm --prefix frontend run build
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend run build
 cargo run --locked -- serve
 ```
 
-Cargo 将 `frontend/dist` 嵌入二进制。更新前端后，重新构建前端并运行 Cargo 即可。Docker 镜像会在构建阶段完成这两步，运行时只启动 DJCat。
+前端构建会先检查 TypeScript 类型。Cargo 将 `frontend/dist` 嵌入二进制。更新前端后，重新构建前端并运行 Cargo 即可。Docker 镜像会在构建阶段完成这两步，运行时只启动 DJCat。
 
 首页上方列出最近演出，下方通过「添加艺人」维护监控列表。右键点击艺人头像，或使用该艺人的「更多操作」按钮，可以移除艺人。右上角「设置」打开抓取计划和企业微信通知。若只想查询一次，可运行 `cargo run --locked -- 747030`。单次查询模式不写入服务的状态，也不会发送通知。
 
