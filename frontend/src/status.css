@@ -133,13 +133,14 @@ main { padding-block: 2.5rem 3.75rem; }
 .search-results { list-style: none; margin: .5rem 0 0; padding: 0; max-height: 13rem; overflow-y: auto; border: 1px solid var(--border); border-radius: .6rem; }
 .search-results li + li { border-top: 1px solid var(--border); }
 .artist-add-form { margin-top: 1rem; }
-.picker-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .55rem; }
 .concert-map { min-width: 0; }
 .map-frame { position: relative; }
 .map-title { position: absolute; z-index: 1; inset-block-start: .72rem; inset-inline-start: .72rem; pointer-events: none; padding: .42rem .68rem; border: 1px solid #fff9; border-radius: .5rem; color: #1f2740; background: #fffffff0; box-shadow: 0 2px 8px #28345424; }
 .map-title h2 { font-size: .96rem; font-weight: 770; }
 .map-surface { position: relative; isolation: isolate; height: var(--map-height); background: #e7edf6; }
-.picker-surface { height: clamp(12rem, 39dvh, 19rem); border: 1px solid var(--border); border-radius: .55rem; cursor: crosshair; }
+.location-surface { height: clamp(12rem, 39dvh, 19rem); border: 1px solid var(--border); border-radius: .55rem; }
+.location-surface[data-selectable="true"] { cursor: crosshair; }
+.location-surface .map-position-label { width: max-content; max-width: min(15rem, 60vw); white-space: normal; overflow-wrap: anywhere; }
 .map-caption { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.1rem; padding: .55rem .83rem; border-top: 1px solid var(--border); }
 .map-legend { display: inline-flex; align-items: center; gap: .36rem; font-size: .84rem; color: var(--muted-foreground); }
 .map-legend .venue-dot, .map-legend .location-dot { width: .59rem; height: .59rem; border-radius: 50%; background: var(--primary); }

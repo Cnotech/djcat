@@ -5,6 +5,7 @@ import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -18,6 +19,7 @@ import { artistBatchPath, artistIdsJson } from './artist-ids';
 import { readJson } from './dashboard';
 import type { ArtistSearchResult, CrawlSchedule, DashboardState, FormFeedback } from './dashboard-types';
 import { LocationSettings, type LocationState } from './Location';
+import { TimePicker, TimeZoneSelect } from './ScheduleInputs';
 
 export type MutateDashboard = (
   event: FormEvent<HTMLFormElement>,
@@ -77,8 +79,8 @@ const manualPath = schedulePath + '/run';
 const wechatPath = '/settings/wechat';
 
 const dailyFields = [
-  { name: 'daily_start', label: '启动时间', type: 'time', step: 1 },
-  { name: 'timezone', label: '时区', list: 'timezones' },
+  { name: 'daily_start', label: '启动时间' },
+  { name: 'timezone', label: '时区' },
   { name: 'start_jitter_minutes', label: '随机窗口（分钟）', type: 'number', min: 0, max: 1439 },
 ] as const;
 
@@ -143,15 +145,21 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
     const error = (name === invalidField ? feedback?.message : undefined)
       ?? (name === 'start_jitter_minutes' ? timeWindow.error : undefined);
     const hint = name === 'start_jitter_minutes' ? timeWindow.label : undefined;
+    const describedBy = error || hint ? id + '-hint' : undefined;
+    const value = String(valueOf(name));
+    function change(value: string) {
+      setDraft(current => ({ ...current, [name]: value }));
+      if (feedback) clearFeedback();
+    }
+    const Picker = name === 'daily_start' ? TimePicker : name === 'timezone' ? TimeZoneSelect : null;
     return <Field key={name} className="min-w-0 gap-1.5">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Input id={id} name={name} value={valueOf(name)}
-        aria-invalid={error ? true : undefined} aria-describedby={error || hint ? id + '-hint' : undefined}
-        onChange={event => {
-          const value = event.target.value;
-          setDraft(current => ({ ...current, [name]: value }));
-          if (feedback) clearFeedback();
-        }} required {...properties} />
+      {Picker ? <>
+        <input type="hidden" name={name} value={value} />
+        <Picker id={id} value={value} invalid={Boolean(error)} describedBy={describedBy} onChange={change} />
+      </> : <Input id={id} name={name} value={value}
+        aria-invalid={error ? true : undefined} aria-describedby={describedBy}
+        onChange={event => change(event.target.value)} required {...properties} />}
       {error ? <p id={id + '-hint'} className="text-sm text-destructive" role="alert">{error}</p>
         : hint && <p id={id + '-hint'} className="text-xs text-muted-foreground tabular-nums">{hint}</p>}
     </Field>;
@@ -175,7 +183,6 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
           {canRun && <p className="text-sm text-muted-foreground tabular-nums" role="status">{state.plan}</p>}
         </div>
         <div className="grid gap-3 sm:grid-cols-[1fr_1.15fr_1fr]">{dailyFields.map(field)}</div>
-        <datalist id="timezones"><option value="Asia/Shanghai" /><option value="UTC" /></datalist>
       </section>
       <Collapsible className="rounded-md border" open={pacingOpen} onOpenChange={setPacingOpen}>
         <CollapsibleTrigger asChild>
@@ -194,23 +201,23 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
         {!pacingOpen && pacingFields.map(({ name }) => <input key={name} type="hidden" name={name} value={valueOf(name)} />)}
       </Collapsible>
     </form>
-    <section aria-labelledby="manual-crawl-title" className="my-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-      <div className="min-w-0 space-y-1">
-        <h3 className="font-semibold" id="manual-crawl-title">临时抓取</h3>
+    <DialogFooter className="mt-4 flex-row flex-wrap items-center gap-3 border-t pt-4">
+      {(note || manualStatus || saveFeedback) && <div className="me-auto min-w-0 space-y-1">
         {note ? <InlineFeedback value={note} /> : manualStatus &&
-          <p className="text-sm text-muted-foreground" role="status">{manualStatus}</p>}
-      </div>
-      <form aria-busy={busy === manualPath} onSubmit={event => mutate(event, manualPath)}>
-        <Button variant="outline" type="submit" disabled={state.manual.active || !canRun || busy !== null}>
-          立即抓取
+          <p className="text-sm text-muted-foreground" role="status" id="manual-crawl-status">{manualStatus}</p>}
+        <InlineFeedback value={saveFeedback} />
+      </div>}
+      <div className="ms-auto flex shrink-0 gap-2">
+        <form aria-busy={busy === manualPath} onSubmit={event => mutate(event, manualPath)}>
+          <Button variant="outline" type="submit" disabled={state.manual.active || !canRun || busy !== null}
+            aria-describedby={!note && manualStatus ? 'manual-crawl-status' : undefined}>
+            立即抓取
+          </Button>
+        </form>
+        <Button type="submit" form="crawl-schedule-form" disabled={busy !== null || Boolean(timeWindow.error)}>
+          保存计划
         </Button>
-      </form>
-    </section>
-    <DialogFooter className="flex-row flex-wrap items-center justify-end border-t pt-4">
-      <InlineFeedback value={saveFeedback} />
-      <Button type="submit" form="crawl-schedule-form" disabled={busy !== null || Boolean(timeWindow.error)}>
-        保存计划
-      </Button>
+      </div>
     </DialogFooter>
   </>;
 }
@@ -230,7 +237,8 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
     : feedback?.notice?.startsWith('schedule-run-') ? manualPath : schedulePath);
   const wechatFeedback = feedbackPath === wechatPath && (feedback?.warning || !feedback?.notice) ? feedback : undefined;
   const configurationError = wechat.configuration_error ?? (wechat.disabled ? wechat.details : undefined);
-  const showDelivery = wechat.pending > 0 || wechat.failed > 0 || wechat.last_sent;
+  const queueStatus = configurationError ? '需配置' : !wechat.enabled ? '已暂停'
+    : wechat.pending > 0 || wechat.failed > 0 ? '有待处理' : '空闲';
 
   return <FormDialog id="settings" title="运行设置" wide
     initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
@@ -260,17 +268,23 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
           </form>
         </div>
         {configurationError && <div id="wechat-configuration"><StatusAlert warning>{configurationError}</StatusAlert></div>}
-        {showDelivery && <dl className="grid gap-y-1 border-t pt-3 text-sm">
-          {wechat.pending > 0 && <div className="flex justify-between gap-3">
-            <dt className="text-muted-foreground">待发送</dt><dd>{wechat.pending} 条</dd>
-          </div>}
-          {wechat.failed > 0 && <div className="flex justify-between gap-3">
-            <dt className="text-muted-foreground">待重试</dt><dd>{wechat.failed} 条</dd>
-          </div>}
-          {wechat.last_sent && <div className="flex justify-between gap-3">
-            <dt className="text-muted-foreground">最近发送</dt><dd className="text-end tabular-nums">{wechat.last_sent}</dd>
-          </div>}
-        </dl>}
+        <section className="space-y-2 border-t pt-3" aria-labelledby="wechat-queue-title">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-semibold" id="wechat-queue-title">发送队列</h3>
+            <Badge variant="secondary" role="status">{queueStatus}</Badge>
+          </div>
+          <dl className="space-y-1 text-sm">
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted-foreground">待发送</dt><dd>{wechat.pending} 条</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted-foreground">待重试</dt><dd>{wechat.failed} 条</dd>
+            </div>
+            {wechat.last_sent && <div className="flex justify-between gap-3">
+              <dt className="text-muted-foreground">最近发送</dt><dd className="text-end tabular-nums">{wechat.last_sent}</dd>
+            </div>}
+          </dl>
+        </section>
         {(!configurationError || wechatFeedback?.notice !== 'wechat-unavailable') && <InlineFeedback value={wechatFeedback} />}
       </TabsContent>
     </Tabs>
