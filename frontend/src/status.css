@@ -81,16 +81,13 @@ main { padding-block: 2.5rem 3.75rem; }
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(5.25rem, 28%) minmax(0, 1fr);
-  border: 1px solid #ffffff30;
   border-radius: .9rem;
   overflow: hidden;
   color: #fcf9ff;
   text-decoration: none;
   background: radial-gradient(ellipse at 93% 6%, rgb(var(--cover-light) / .34), transparent 70%),
     linear-gradient(115deg, rgb(var(--cover-tone)), #171421 88%);
-  transition: border-color 160ms ease;
 }
-.concert-card:hover { border-color: #ffffff88; }
 .concert-card:focus-visible { outline: 2px solid #f0d6ff; outline-offset: -4px; }
 .poster { min-height: 8.3rem; position: relative; overflow: hidden; display: grid; place-items: center; color: #f4dbee; }
 .poster span { font-size: clamp(1.8rem, 5vw, 3.3rem); }
