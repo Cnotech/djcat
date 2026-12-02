@@ -11,6 +11,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -235,10 +236,15 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
   const wechatForm = useRef<HTMLFormElement>(null);
   const feedbackPath = feedback?.path ?? (feedback?.notice?.startsWith('wechat-') ? wechatPath
     : feedback?.notice?.startsWith('schedule-run-') ? manualPath : schedulePath);
-  const wechatFeedback = feedbackPath === wechatPath && (feedback?.warning || !feedback?.notice) ? feedback : undefined;
+  const wechatFeedback = feedbackPath === wechatPath && feedback?.warning ? feedback : undefined;
   const configurationError = wechat.configuration_error ?? (wechat.disabled ? wechat.details : undefined);
   const queueStatus = configurationError ? '需配置' : !wechat.enabled ? '已暂停'
     : wechat.pending > 0 || wechat.failed > 0 ? '有待处理' : '空闲';
+  const queueIssue = [
+    configurationError,
+    wechat.failed > 0 ? `${wechat.failed} 条通知发送失败，等待重试。` : undefined,
+    configurationError && wechatFeedback?.notice === 'wechat-unavailable' ? undefined : wechatFeedback?.message,
+  ].filter(Boolean).join(' ');
 
   return <FormDialog id="settings" title="运行设置" wide
     initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
@@ -263,29 +269,31 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
             onSubmit={event => mutate(event, wechatPath)}>
             <input type="hidden" name="enabled" value={String(!wechat.enabled)} />
             <Switch ref={wechatToggle} id="wechat-notifications" type="button" checked={wechat.enabled}
-              aria-describedby={configurationError ? 'wechat-configuration' : undefined}
+              aria-describedby={configurationError ? 'wechat-queue-issue' : undefined}
               disabled={wechat.disabled || busy !== null} onCheckedChange={() => wechatForm.current?.requestSubmit()} />
           </form>
         </div>
-        {configurationError && <div id="wechat-configuration"><StatusAlert warning>{configurationError}</StatusAlert></div>}
         <section className="space-y-2 border-t pt-3" aria-labelledby="wechat-queue-title">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-semibold" id="wechat-queue-title">发送队列</h3>
-            <Badge variant="secondary" role="status">{queueStatus}</Badge>
+            <div className="flex shrink-0 items-center gap-2" role="status">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="xs" type="button" className="text-sm font-normal text-muted-foreground tabular-nums"
+                    aria-label={`发送队列详情，待重试 ${wechat.failed} 条，待发送共 ${wechat.pending} 条`}>
+                    <span aria-hidden="true">{wechat.failed}/{wechat.pending}</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-auto space-y-1 px-3 py-2 text-sm" aria-label="发送队列详情">
+                  <p>待重试 / 待发送总数</p>
+                  {wechat.last_sent && <p className="text-muted-foreground">最近发送 {wechat.last_sent}</p>}
+                </PopoverContent>
+              </Popover>
+              <Badge variant="secondary">{queueStatus}</Badge>
+            </div>
           </div>
-          <dl className="space-y-1 text-sm">
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">待发送</dt><dd>{wechat.pending} 条</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">待重试</dt><dd>{wechat.failed} 条</dd>
-            </div>
-            {wechat.last_sent && <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">最近发送</dt><dd className="text-end tabular-nums">{wechat.last_sent}</dd>
-            </div>}
-          </dl>
+          {queueIssue && <div id="wechat-queue-issue"><StatusAlert warning>{queueIssue}</StatusAlert></div>}
         </section>
-        {(!configurationError || wechatFeedback?.notice !== 'wechat-unavailable') && <InlineFeedback value={wechatFeedback} />}
       </TabsContent>
     </Tabs>
   </FormDialog>;
