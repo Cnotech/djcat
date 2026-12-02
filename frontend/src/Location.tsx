@@ -89,8 +89,9 @@ function createMap(
   setTileError: (failed: boolean) => void,
   options?: L.MapOptions,
 ) {
-  const map = L.map(container, { scrollWheelZoom: true, zoomSnap: 0.5, minZoom: 1, maxZoom: 18, ...options });
-  map.attributionControl.setPrefix(false);
+  const map = L.map(container, {
+    scrollWheelZoom: true, zoomSnap: 0.5, minZoom: 1, maxZoom: 18, attributionControl: false, ...options,
+  });
   map.fitBounds(chinaView, { padding: [14, 14], animate: false });
   if (tileKey) {
     for (const layer of ['vec', 'cva']) {
@@ -98,9 +99,7 @@ function createMap(
         '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=' + layer +
         '&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}' +
         '&tk=' + encodeURIComponent(tileKey);
-      const options: L.TileLayerOptions = { minZoom: 1, maxZoom: 18 };
-      if (layer === 'vec') options.attribution = '&copy; <a href="https://www.tianditu.gov.cn/">天地图</a>';
-      const tiles = L.tileLayer(url, options);
+      const tiles = L.tileLayer(url, { minZoom: 1, maxZoom: 18 });
       if (layer === 'vec') {
         tiles.on('tileerror', () => setTileError(true));
         tiles.on('tileload', () => setTileError(false));
@@ -109,6 +108,11 @@ function createMap(
     }
   }
   return map;
+}
+
+function MapAttribution() {
+  return <a className="block w-fit text-xs text-muted-foreground underline-offset-2 hover:underline"
+    href="https://www.tianditu.gov.cn/">底图 © 天地图</a>;
 }
 
 function popupContent(group: Concert[], venue: Coordinates, position: SavedLocation | null, getTiming: ConcertTiming) {
@@ -210,6 +214,7 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
         <span className="venue-dot" aria-hidden="true" /><span>{summary}</span>
       </p>
       {position && <p className="map-legend"><span className="location-dot" aria-hidden="true" />我的位置</p>}
+      {tileKey && <MapAttribution />}
     </div>
     {!tileKey && <StatusAlert className="mx-3 mb-3 w-auto">配置天地图 Key 后可加载底图。</StatusAlert>}
     {tileError && <StatusAlert warning className="mx-3 mb-3 w-auto">天地图底图加载失败，请检查网络、Key 和域名白名单。</StatusAlert>}
@@ -310,6 +315,7 @@ function LocationMap({ tileKey, position, onSelect }: {
   return <div className="space-y-2">
     <div ref={container} className="map-surface location-surface" data-selectable={Boolean(tileKey)}
       aria-label="我的位置地图" />
+    {tileKey && <MapAttribution />}
     {tileError && <p className="text-sm text-muted-foreground" role="status">底图加载失败，请检查天地图 Key 或网络。</p>}
   </div>;
 }
