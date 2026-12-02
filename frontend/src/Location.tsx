@@ -110,11 +110,6 @@ function createMap(
   return map;
 }
 
-function MapAttribution() {
-  return <a className="block w-fit text-xs text-muted-foreground underline-offset-2 hover:underline"
-    href="https://www.tianditu.gov.cn/">底图 © 天地图</a>;
-}
-
 function popupContent(group: Concert[], venue: Coordinates, position: SavedLocation | null, getTiming: ConcertTiming) {
   const root = document.createElement('div');
   root.className = 'map-popup';
@@ -214,7 +209,6 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
         <span className="venue-dot" aria-hidden="true" /><span>{summary}</span>
       </p>
       {position && <p className="map-legend"><span className="location-dot" aria-hidden="true" />我的位置</p>}
-      {tileKey && <MapAttribution />}
     </div>
     {!tileKey && <StatusAlert className="mx-3 mb-3 w-auto">配置天地图 Key 后可加载底图。</StatusAlert>}
     {tileError && <StatusAlert warning className="mx-3 mb-3 w-auto">天地图底图加载失败，请检查网络、Key 和域名白名单。</StatusAlert>}
@@ -315,7 +309,6 @@ function LocationMap({ tileKey, position, onSelect }: {
   return <div className="space-y-2">
     <div ref={container} className="map-surface location-surface" data-selectable={Boolean(tileKey)}
       aria-label="我的位置地图" />
-    {tileKey && <MapAttribution />}
     {tileError && <p className="text-sm text-muted-foreground" role="status">底图加载失败，请检查天地图 Key 或网络。</p>}
   </div>;
 }

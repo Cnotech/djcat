@@ -199,6 +199,9 @@ function Management({ dashboard, refresh }: {
         add={opener => openDialog({ type: 'add', opener })}
         remove={(id, opener) => openDialog({ type: 'remove', id, opener })} />
     </main>
+    {state.map_key && <footer className="shell mt-auto py-4 text-center text-xs text-muted-foreground">
+      <a href="https://www.tianditu.gov.cn/" className="underline-offset-2 hover:underline">底图 © 天地图</a>
+    </footer>}
     {modal?.type === 'settings' && <SettingsDialog state={state} location={locationState} initialSection={modal.section}
       clearFeedback={() => setFeedback(undefined)} {...dialog} />}
     {modal?.type === 'add' && <AddArtistDialog csrf={csrf} watchedIds={state.watchlist_order} {...dialog} />}

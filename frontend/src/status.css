@@ -57,7 +57,8 @@
   body { @apply bg-background text-foreground; }
 }
 [hidden] { display: none !important; }
-body { background: radial-gradient(ellipse at 16% 0, #f2eaf7 0, #f5f6fa 32rem); min-height: 100vh; }
+body { background: radial-gradient(ellipse at 16% 0, #f2eaf7 0, #f5f6fa 32rem); }
+#root { display: flex; flex-direction: column; min-height: 100dvh; }
 button, a { -webkit-tap-highlight-color: transparent; }
 a:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
 .shell { width: min(75rem, calc(100% - 4rem)); margin-inline: auto; }
