@@ -51,6 +51,7 @@ pub fn router(
         .route("/media-status", get(media_status))
         .route("/images/{kind}/{id}/{file}", get(image))
         .route("/artists", post(add_artist))
+        .route("/artists/batch", post(add_artists))
         .route("/artists/search", post(search_artists))
         .route("/artists/{id}/remove", post(remove_artist))
         .route("/settings/schedule", post(update_schedule))
@@ -340,6 +341,12 @@ struct ArtistForm {
 }
 
 #[derive(Deserialize)]
+struct ArtistBatchForm {
+    csrf: String,
+    ids: String,
+}
+
+#[derive(Deserialize)]
 struct ArtistSearchForm {
     csrf: String,
     keyword: String,
@@ -420,6 +427,35 @@ async fn add_artist(
         })
     })
     .await
+}
+
+async fn add_artists(State(app): State<App>, Form(form): Form<ArtistBatchForm>) -> Response {
+    if form.csrf != *app.csrf {
+        return invalid_form();
+    }
+    let Ok(ids) = serde_json::from_str::<Vec<NonZeroU64>>(&form.ids) else {
+        return json_response(json!({ "notice": "artists-invalid" }));
+    };
+    if ids.is_empty() {
+        return json_response(json!({ "notice": "artists-invalid" }));
+    }
+    let worker = app.scheduler.clone();
+    match save_result(&app, move |store| {
+        let added = store.add_artists(&ids)?;
+        if added > 0 {
+            worker.unpark();
+        }
+        Ok((added, ids.len() - added))
+    })
+    .await
+    {
+        Ok((added, skipped)) => json_response(json!({
+            "notice": if added > 0 { "artists-added" } else { "artists-exist" },
+            "added": added,
+            "skipped": skipped,
+        })),
+        Err(response) => response,
+    }
 }
 
 async fn remove_artist(
@@ -543,18 +579,28 @@ async fn save(
     headers: &HeaderMap,
     change: impl FnOnce(&Store) -> anyhow::Result<&'static str> + Send + 'static,
 ) -> Response {
+    match save_result(app, change).await {
+        Ok(location) => form_outcome(headers, location),
+        Err(response) => response,
+    }
+}
+
+async fn save_result<T: Send + 'static>(
+    app: &App,
+    change: impl FnOnce(&Store) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Response> {
     let store = Arc::clone(&app.store);
     let error = match tokio::task::spawn_blocking(move || change(&store)).await {
-        Ok(Ok(location)) => return form_outcome(headers, location),
+        Ok(Ok(result)) => return Ok(result),
         Ok(Err(error)) => error,
         Err(error) => error.into(),
     };
     eprintln!("保存管理设置失败：{error:#}");
-    (
+    Err((
         StatusCode::INTERNAL_SERVER_ERROR,
         "暂时无法保存，请稍后重试",
     )
-        .into_response()
+        .into_response())
 }
 
 fn form_outcome(headers: &HeaderMap, location: &'static str) -> Response {

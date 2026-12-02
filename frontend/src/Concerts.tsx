@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Music } from 'lucide-react';
+import { Music } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { distanceLabel, type SavedLocation } from './Location';
@@ -100,7 +100,6 @@ function ConcertCard({ id, concert, cover, artist, coordinates, position, now }:
       </p>
       <span className="sr-only" id={'concert-open-' + id}>在新标签页打开网易云</span>
     </div>
-    <ArrowUpRight className="concert-arrow size-4" aria-hidden="true" />
     </a>
   </Card>;
 }

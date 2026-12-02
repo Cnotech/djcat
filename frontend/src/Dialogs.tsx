@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { StatusAlert } from '@/components/status-alert';
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -12,6 +12,8 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
+import { artistBatchPath, artistIdsJson } from './artist-ids';
 import { readJson } from './dashboard';
 import type { ArtistSearchResult, CrawlSchedule, DashboardState, FormFeedback } from './dashboard-types';
 import { LocationSettings, type LocationState } from './Location';
@@ -169,13 +171,20 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, ...d
   </FormDialog>;
 }
 
-export function AddArtistDialog({ csrf, busy, mutate, ...dialog }: DashboardDialogProps & { csrf: string }) {
-  const [artistId, setArtistId] = useState('');
+export function AddArtistDialog({ csrf, busy, mutate, watchedIds, ...dialog }: DashboardDialogProps & {
+  csrf: string;
+  watchedIds: string[];
+}) {
+  const [importing, setImporting] = useState(false);
+  const [idsText, setIdsText] = useState('');
+  const [selected, setSelected] = useState<Map<string, ArtistSearchResult>>(() => new Map());
   const [keyword, setKeyword] = useState('');
   const [search, setSearch] = useState<{ loading?: boolean; message?: string; artists?: ArtistSearchResult[] }>({});
   const request = useRef<AbortController>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const addButton = useRef<HTMLButtonElement>(null);
+  const watched = new Set(watchedIds);
+  const chosen = [...selected.values()].filter(artist => !watched.has(artist.id));
+  const saving = busy === artistBatchPath;
   useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
   function clearSearch() {
@@ -198,54 +207,97 @@ export function AddArtistDialog({ csrf, busy, mutate, ...dialog }: DashboardDial
         signal: AbortSignal.any([pending.signal, AbortSignal.timeout(20000)]),
       });
       if (request.current === pending) {
-        setSearch({ artists, message: artists.length ? '选择一位艺人以填入 ID。' : '未找到匹配的艺人。' });
+        setSearch({ artists, message: artists.length ? '选择要添加的艺人。' : '未找到匹配的艺人。' });
       }
     } catch {
       if (request.current === pending) setSearch({ message: '暂时无法搜索网易云艺人，请稍后重试。' });
+    } finally {
+      if (request.current === pending) request.current = null;
     }
   }
 
+  function toggleArtist(artist: ArtistSearchResult) {
+    setSelected(current => {
+      const next = new Map(current);
+      if (next.has(artist.id)) next.delete(artist.id);
+      else next.set(artist.id, artist);
+      return next;
+    });
+  }
+
   return <FormDialog id="add-artist" title="添加艺人" initialFocus={searchInput} {...dialog}>
-    <form onSubmit={searchArtists}>
+    {importing ? <form aria-busy={saving} onSubmit={event => mutate(event, artistBatchPath)}>
       <Field className="gap-1.5">
-        <FieldLabel htmlFor="artist-keyword">网易云艺人名称</FieldLabel>
-        <div className="search-field">
-          <Input ref={searchInput} type="search" id="artist-keyword" maxLength={80} required
-            value={keyword} onChange={event => { setKeyword(event.target.value); clearSearch(); }} />
-          <Button variant="outline" type="submit" disabled={search.loading}>
-            {search.loading && <Spinner aria-hidden="true" />}搜索
-          </Button>
-        </div>
-      </Field>
-    </form>
-    <p className="settings-help search-feedback" role="status">{search.message}</p>
-    {search.artists && search.artists.length > 0 && <ul className="search-results" aria-label="艺人搜索结果">
-      {search.artists.map(artist => <li key={artist.id}>
-        <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
-          type="button" onClick={() => {
-            setArtistId(artist.id);
-            setKeyword(artist.name);
-            clearSearch();
-            addButton.current?.focus({ preventScroll: true });
-          }}>
-          {artist.name}
-          <span className="text-xs text-muted-foreground">
-            {[artist.translated_name, 'ID ' + artist.id].filter(Boolean).join(' · ')}
-          </span>
-        </Button>
-      </li>)}
-    </ul>}
-    <form className="mt-4" aria-busy={busy === '/artists'} onSubmit={event => mutate(event, '/artists')}>
-      <Field className="gap-1.5">
-        <FieldLabel htmlFor="artist-id">网易云艺人 ID</FieldLabel>
-        <Input id="artist-id" name="id" inputMode="numeric" pattern="[0-9]+" maxLength={20} required
-          value={artistId} onChange={event => setArtistId(event.target.value)} />
+        <FieldLabel htmlFor="artist-ids">艺人 ID 数组</FieldLabel>
+        <Textarea id="artist-ids" name="ids" placeholder="[123, 456]" rows={5}
+          autoFocus required value={idsText} onChange={event => setIdsText(event.target.value)}
+          className="font-mono" aria-describedby="artist-import-hint" />
+        <p className="text-sm text-muted-foreground" id="artist-import-hint">
+          粘贴 JSON 数字数组，也可以粘贴从监控列表复制的内容。
+        </p>
       </Field>
       <DialogFooter className="mt-4">
-        <DialogClose asChild><Button variant="outline" type="button">取消</Button></DialogClose>
-        <Button ref={addButton} type="submit" disabled={busy === '/artists'}>添加艺人</Button>
+        <Button variant="outline" type="button" disabled={saving} onClick={() => setImporting(false)}>返回搜索</Button>
+        <Button type="submit" disabled={saving || !idsText.trim()}>导入 ID</Button>
       </DialogFooter>
-    </form>
+    </form> : <>
+      <form onSubmit={searchArtists}>
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="artist-keyword">网易云艺人名称</FieldLabel>
+          <div className="search-field">
+            <Input ref={searchInput} type="search" id="artist-keyword" maxLength={80} required autoFocus
+              value={keyword} onChange={event => { setKeyword(event.target.value); clearSearch(); }} />
+            <Button variant="outline" type="submit" disabled={search.loading}>
+              {search.loading && <Spinner aria-hidden="true" />}搜索
+            </Button>
+          </div>
+        </Field>
+      </form>
+      <p className="settings-help search-feedback" role="status">{search.message}</p>
+      {search.artists && search.artists.length > 0 && <ul className="search-results" aria-label="艺人搜索结果">
+        {search.artists.map(artist => {
+          const alreadyWatched = watched.has(artist.id);
+          const checked = selected.has(artist.id);
+          return <li key={artist.id}>
+            <Button variant="ghost"
+              className="flex h-auto w-full justify-between gap-2 whitespace-normal rounded-none text-left [overflow-wrap:anywhere] aria-pressed:bg-accent"
+              type="button" disabled={alreadyWatched || saving} aria-pressed={checked}
+              onClick={() => toggleArtist(artist)}>
+              <span className="min-w-0">
+                <span className="block">{artist.name}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {[artist.translated_name, 'ID ' + artist.id].filter(Boolean).join(' · ')}
+                </span>
+              </span>
+              {alreadyWatched ? <span className="shrink-0 text-xs text-muted-foreground">已监控</span>
+                : checked && <Check aria-hidden="true" />}
+            </Button>
+          </li>;
+        })}
+      </ul>}
+      <form className="mt-4" aria-busy={saving} onSubmit={event => mutate(event, artistBatchPath)}>
+        <input type="hidden" name="ids" value={artistIdsJson(chosen.map(artist => artist.id))} />
+        {chosen.length > 0 && <ul className="flex flex-wrap gap-1.5" aria-label="已选艺人">
+          {chosen.map(artist => <li key={artist.id} className="min-w-0 max-w-full">
+            <Button variant="secondary" size="sm" type="button" disabled={saving}
+              className="max-w-full" aria-label={'取消选择' + artist.name}
+              onClick={() => toggleArtist(artist)}><span className="truncate">{artist.name}</span><X aria-hidden="true" /></Button>
+          </li>)}
+        </ul>}
+        <DialogFooter className="mt-4 items-stretch sm:items-center">
+          <Button variant="link" type="button" className="sm:me-auto" disabled={saving} onClick={() => {
+            if (request.current) {
+              clearSearch();
+            }
+            setImporting(true);
+          }}>导入 ID</Button>
+          <DialogClose asChild><Button variant="outline" type="button">取消</Button></DialogClose>
+          <Button type="submit" disabled={saving || chosen.length === 0}>
+            {chosen.length ? `添加所选（${chosen.length}）` : '添加所选'}
+          </Button>
+        </DialogFooter>
+      </form>
+    </>}
   </FormDialog>;
 }
 

@@ -116,6 +116,8 @@ const messages = {
   'artist-removed': '已移除艺人。',
   'artist-missing': '这个艺人已不在监控列表中。',
   'artist-invalid': '请输入有效的正整数艺人 ID。',
+  'artists-invalid': '请输入非空的 JSON 正整数数组，例如 [123, 456]。',
+  'artists-exist': '这些艺人已在监控列表中。',
   'schedule-saved': '抓取计划已保存。',
   'schedule-invalid': '请检查时间和时区，随机窗口须在当天午夜前结束。',
   'schedule-pacing-invalid': '请为两项请求间隔输入整数秒数。',
@@ -127,7 +129,7 @@ const messages = {
   'wechat-unavailable': '请先补齐企业微信运行环境配置。',
 };
 const warnings = new Set([
-  'artist-invalid', 'schedule-invalid', 'schedule-pacing-invalid', 'schedule-run-empty', 'wechat-unavailable',
+  'artist-invalid', 'artists-invalid', 'schedule-invalid', 'schedule-pacing-invalid', 'schedule-run-empty', 'wechat-unavailable',
 ]);
 
 export function noticeFeedback(notice: string): FormFeedback | undefined {

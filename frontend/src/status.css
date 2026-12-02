@@ -92,13 +92,12 @@ main { padding-block: 2.5rem 3.75rem; }
 }
 .concert-card:hover { border-color: #ffffff88; }
 .concert-card:focus-visible { outline: 2px solid #f0d6ff; outline-offset: -4px; }
-.concert-arrow { position: absolute; inset-block-start: .6rem; inset-inline-end: .6rem; color: #f3e7fa; font-size: .95rem; line-height: 1; }
 .poster { min-height: 8.3rem; position: relative; overflow: hidden; display: grid; place-items: center; color: #f4dbee; }
 .poster span { font-size: clamp(1.8rem, 5vw, 3.3rem); }
 .poster:has(img[data-loaded]) span { visibility: hidden; }
 .poster img:not([data-loaded]) { opacity: 0; }
 .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; mask-image: linear-gradient(90deg, #000 60%, #000c 78%, transparent); }
-.concert-info { padding: .9rem 1.45rem .95rem .38rem; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.concert-info { padding: .9rem .9rem .95rem .38rem; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
 .concert-artist { color: #eee0f4; font-weight: 720; font-size: .86rem; overflow-wrap: anywhere; }
 .concert-info h3 { margin-top: .28rem; line-height: 1.36; font-size: clamp(1rem, 1.65vw, 1.17rem); font-weight: 700; letter-spacing: -.018em; overflow-wrap: anywhere; }
 .concert-meta { color: #e4dce8; font-size: .87rem; margin-top: .52rem; overflow-wrap: anywhere; }
@@ -112,6 +111,7 @@ main { padding-block: 2.5rem 3.75rem; }
 .watchlist { margin-top: 1.65rem; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.15rem 1.25rem 1.35rem; box-shadow: 0 8px 22px #29234807; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: .7rem; flex-wrap: wrap; margin-bottom: .7rem; }
 .section-heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .7rem; }
+.section-heading > .watchlist-actions { align-items: center; gap: .375rem; }
 .section-heading h2 { font-size: 1.37rem; font-weight: 780; letter-spacing: -.04em; }
 .artist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: .45rem; padding: 0; margin: 0; list-style: none; }
 .artist-tile { position: relative; display: flex; align-items: center; flex-direction: column; gap: .48rem; min-width: 0; padding: .95rem .2rem .65rem; border-radius: .75rem; }
@@ -184,7 +184,7 @@ form[aria-busy="true"] button[type="submit"] { cursor: progress; }
   .event-overview { --map-height: clamp(16rem, 43dvh, 22rem); }
   .event-feed { padding: .75rem; }
   .concert-card { grid-template-columns: minmax(5.25rem, 30%) minmax(0, 1fr); }
-  .concert-info { padding: .75rem 1.3rem .8rem .25rem; }
+  .concert-info { padding: .75rem .75rem .8rem .25rem; }
   .concert-meta { font-size: .88rem; }
   .watchlist { margin-top: 1.25rem; padding: .82rem .68rem; }
   .artist-grid { grid-template-columns: repeat(auto-fill, minmax(5.15rem, 1fr)); gap: .25rem; }

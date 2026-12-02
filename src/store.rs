@@ -3,10 +3,11 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
+    num::NonZeroU64,
     path::Path,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::watch;
@@ -335,23 +336,40 @@ impl Store {
     }
 
     pub fn add_artist(&self, id: u64) -> Result<bool> {
-        ensure!(id > 0, "艺人 ID 必须是正整数");
+        let id = NonZeroU64::new(id).context("艺人 ID 必须是正整数")?;
+        Ok(self.add_artists(&[id])? == 1)
+    }
+
+    pub fn add_artists(&self, ids: &[NonZeroU64]) -> Result<usize> {
         let txn = self.db.begin_write()?;
+        let mut added = 0;
         {
             let mut table = txn.open_table(WATCHLIST)?;
-            if table.get(id)?.is_some() {
-                return Ok(false);
+            let mut last_order: Option<u64> = None;
+            for id in ids {
+                let id = id.get();
+                if table.get(id)?.is_some() {
+                    continue;
+                }
+                if added == 0 {
+                    for entry in table.iter()? {
+                        let (_, order) = entry?;
+                        last_order = last_order.max(Some(order.value()));
+                    }
+                }
+                let order = last_order.map_or(Ok(0), |order| {
+                    order.checked_add(1).context("监控列表排序溢出")
+                })?;
+                table.insert(id, order)?;
+                last_order = Some(order);
+                added += 1;
             }
-            let mut next = 0;
-            for entry in table.iter()? {
-                let (_, order) = entry?;
-                next = next.max(order.value().checked_add(1).context("监控列表排序溢出")?);
-            }
-            table.insert(id, next)?;
         }
-        txn.commit()?;
-        self.publish_dashboard_change(true);
-        Ok(true)
+        if added > 0 {
+            txn.commit()?;
+            self.publish_dashboard_change(true);
+        }
+        Ok(added)
     }
 
     pub fn remove_artist(&self, id: u64) -> Result<bool> {
@@ -1162,6 +1180,27 @@ mod tests {
             store.queue_manual_crawl(1_100)?,
             ManualCrawlRequest::Queued
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn batch_add_skips_existing_ids_and_publishes_once() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let store = Store::open(&folder.path().join("djcat.redb"), &[1], Settings::default())?;
+        let ids =
+            [1, 9_007_199_254_740_993, u64::MAX, u64::MAX].map(|id| NonZeroU64::new(id).unwrap());
+        let before = store.dashboard_revision();
+
+        assert_eq!(store.add_artists(&ids)?, 2);
+        let snapshot = store.db.begin_read()?;
+        assert_eq!(
+            watched_ids(&snapshot.open_table(WATCHLIST)?)?,
+            [1, 9_007_199_254_740_993, u64::MAX],
+        );
+        assert_eq!(store.add_artists(&ids)?, 0);
+        let after = store.dashboard_revision();
+        assert_eq!(after.state, before.state + 1);
+        assert_eq!(after.content, before.content + 1);
         Ok(())
     }
 
