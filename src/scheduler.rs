@@ -10,10 +10,11 @@ use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use crate::{
     concerts::Client,
     config::Schedule,
-    store::{CrawlBatch, CrawlPlan, MetadataLookup, Plan, RequestKind, Store},
+    images::ImageCache,
+    store::{ArtistPreparation, CrawlBatch, CrawlPlan, MetadataLookup, Plan, RequestKind, Store},
 };
 
-pub fn run(store: Arc<Store>) -> Result<()> {
+pub fn run(store: Arc<Store>, images: &ImageCache) -> Result<()> {
     let client = Client::new();
     let mut next_request = Instant::now();
     // When the previous process stopped during a request, apply a full gap
@@ -27,7 +28,13 @@ pub fn run(store: Arc<Store>) -> Result<()> {
         if !plan.batch.started
             && let Some(batch) = store.manual_crawl()?.filter(CrawlBatch::pending)
         {
-            run_batch(&client, &store, &mut next_request, CrawlPlan::Manual(batch))?;
+            run_batch(
+                &client,
+                &store,
+                images,
+                &mut next_request,
+                CrawlPlan::Manual(batch),
+            )?;
             continue;
         }
         let remaining = plan.run_at_ms.saturating_sub(now_ms());
@@ -66,13 +73,20 @@ pub fn run(store: Arc<Store>) -> Result<()> {
                 continue;
             }
         }
-        run_batch(&client, &store, &mut next_request, CrawlPlan::Daily(plan))?;
+        run_batch(
+            &client,
+            &store,
+            images,
+            &mut next_request,
+            CrawlPlan::Daily(plan),
+        )?;
     }
 }
 
 fn run_batch(
     client: &Client,
     store: &Store,
+    images: &ImageCache,
     next_request: &mut Instant,
     mut plan: CrawlPlan,
 ) -> Result<()> {
@@ -90,6 +104,21 @@ fn run_batch(
         if !store.is_watched(artist_id)? {
             store.save_crawl(&plan, None)?;
             continue;
+        }
+        let cache_avatar = match store.first_crawl_preparation(artist_id, now_ms())? {
+            ArtistPreparation::FetchProfile => {
+                refresh_artist_profile(client, store, artist_id, next_request, RequestKind::Crawl)?;
+                true
+            }
+            ArtistPreparation::CacheAvatar => true,
+            ArtistPreparation::Ready => false,
+        };
+        if cache_avatar {
+            images.cache_artist(store, artist_id)?;
+            if !store.is_watched(artist_id)? {
+                store.save_crawl(&plan, None)?;
+                continue;
+            }
         }
         let result = client.fetch(artist_id, |request| {
             paced_request(store, artist_id, next_request, request)
@@ -119,13 +148,7 @@ fn refresh_metadata(
 ) -> Result<()> {
     match lookup {
         MetadataLookup::Artist(id) => {
-            let result = paced_once(store, id, next, RequestKind::Metadata, &mut || {
-                client.profile(id)
-            })?;
-            if let Err(error) = &result {
-                eprintln!("艺人 {id} 的头像资料查询失败：{error:#}");
-            }
-            store.record_profile(id, result.as_ref().ok(), now_ms())
+            refresh_artist_profile(client, store, id, next, RequestKind::Metadata)
         }
         MetadataLookup::Concerts(id) => {
             let result = client.fetch(id, |request| {
@@ -137,6 +160,20 @@ fn refresh_metadata(
             store.record_concert_lookup(id, result.as_deref().unwrap_or_default(), now_ms())
         }
     }
+}
+
+fn refresh_artist_profile(
+    client: &Client,
+    store: &Store,
+    id: u64,
+    next: &mut Instant,
+    kind: RequestKind,
+) -> Result<()> {
+    let result = paced_once(store, id, next, kind, &mut || client.profile(id))?;
+    if let Err(error) = &result {
+        eprintln!("艺人 {id} 的资料查询失败：{error:#}");
+    }
+    store.record_profile(id, result.as_ref().ok(), now_ms())
 }
 
 fn get_plan(schedule: &Schedule, store: &Store) -> Result<Plan> {
@@ -239,8 +276,90 @@ pub fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use ureq::{Body, SendBody, http::Request, http::Response, middleware::MiddlewareNext};
+
     use super::*;
-    use crate::{config::RequestPacing, store::Settings};
+    use crate::{
+        config::RequestPacing,
+        store::{ImageKind, Settings},
+    };
+
+    #[test]
+    fn first_crawl_fetches_profile_and_avatar_before_concerts() -> Result<()> {
+        const PROFILE: &str = "/api/artist/3";
+        const AVATAR: &str = "/avatar.png";
+        const CONCERTS: &str = "/api/concert/list/artconcerts";
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+        for (manual, avatar_available) in [(false, true), (true, true), (true, false)] {
+            let folder = tempfile::tempdir()?;
+            let settings = Settings::default();
+            let store = Arc::new(Store::open(
+                &folder.path().join("djcat.redb"),
+                &[],
+                settings,
+            )?);
+            store.update_schedule(
+                settings.schedule,
+                Some(RequestPacing {
+                    min_seconds: 0,
+                    jitter_seconds: 0,
+                }),
+            )?;
+            assert!(store.add_artist(3)?);
+
+            let directory = Arc::new(folder.path().join("images"));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let observed = Arc::clone(&requests);
+            let requested_store = Arc::clone(&store);
+            let requested_directory = Arc::clone(&directory);
+            let agent = ureq::Agent::config_builder()
+                .middleware(move |request: Request<SendBody>, _: MiddlewareNext| {
+                    observed.lock().unwrap().push(request.uri().path().to_owned());
+                    let (status, data): (u16, &[u8]) = match request.uri().path() {
+                        PROFILE => (200, br#"{"code":200,"artist":{"name":"Artist Three","img1v1Url":"https://p1.music.126.net/avatar.png"}}"#),
+                        AVATAR if avatar_available => (200, PNG),
+                        AVATAR => (503, b""),
+                        CONCERTS => {
+                            assert_eq!(requested_store.status(now_ms()).unwrap().profiles[&3].name, "Artist Three");
+                            let image = requested_store.image(ImageKind::Artist, 3).unwrap();
+                            if avatar_available {
+                                let file = requested_directory.join(image.unwrap().file);
+                                assert_eq!(std::fs::read(file).unwrap(), PNG);
+                            } else {
+                                assert!(image.is_none());
+                            }
+                            (200, br#"{"code":200,"hasMore":false,"data":[]}"#)
+                        }
+                        path => panic!("unexpected request to {path}"),
+                    };
+                    Ok(Response::builder().status(status).body(Body::builder().data(data))?)
+                })
+                .build()
+                .new_agent();
+            let client = Client::with_agent(agent.clone());
+            let images = ImageCache::with_agent(directory, agent);
+            let mut next_request = Instant::now();
+            for _ in 0..2 {
+                let plan = if manual {
+                    store.queue_manual_crawl(now_ms())?;
+                    CrawlPlan::Manual(store.manual_crawl()?.unwrap())
+                } else {
+                    let mut plan = get_plan(&settings.schedule, &store)?;
+                    plan.batch.artist_ids = store.watchlist(now_ms())?;
+                    CrawlPlan::Daily(plan)
+                };
+                run_batch(&client, &store, &images, &mut next_request, plan)?;
+            }
+            assert_eq!(
+                *requests.lock().unwrap(),
+                [PROFILE, AVATAR, CONCERTS, CONCERTS]
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn request_cooldown_uses_the_saved_minimum_and_jitter() -> Result<()> {

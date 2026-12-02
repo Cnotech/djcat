@@ -169,6 +169,11 @@ impl Client {
         Self { agent }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_agent(agent: ureq::Agent) -> Self {
+        Self { agent }
+    }
+
     // The caller controls pacing and retries for each page request.
     pub fn fetch(
         &self,

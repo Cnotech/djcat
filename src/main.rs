@@ -103,6 +103,7 @@ async fn serve(path: &Path) -> Result<()> {
         },
     )?);
     let image_directory = Arc::new(config.storage.path.with_file_name("images"));
+    let image_cache = Arc::new(images::ImageCache::new(Arc::clone(&image_directory)));
     let listener = tokio::net::TcpListener::bind(config.web.bind)
         .await
         .with_context(|| format!("无法监听 {}", config.web.bind))?;
@@ -110,11 +111,12 @@ async fn serve(path: &Path) -> Result<()> {
     let (worker_errors, mut errors) = tokio::sync::mpsc::unbounded_channel();
 
     let crawl_store = Arc::clone(&store);
+    let crawl_images = Arc::clone(&image_cache);
     let report = worker_errors.clone();
     let crawl_thread = thread::Builder::new()
         .name("网易云抓取".into())
         .spawn(move || {
-            let result = scheduler::run(crawl_store).context("抓取任务停止");
+            let result = scheduler::run(crawl_store, &crawl_images).context("抓取任务停止");
             let _ = report.send(result);
         })?;
 
@@ -132,11 +134,10 @@ async fn serve(path: &Path) -> Result<()> {
         None
     };
     let image_store = Arc::clone(&store);
-    let image_worker_directory = Arc::clone(&image_directory);
     thread::Builder::new()
         .name("图片缓存".into())
         .spawn(move || {
-            if let Err(error) = images::run(image_store, &image_worker_directory) {
+            if let Err(error) = images::run(image_store, &image_cache) {
                 eprintln!("图片缓存任务停止：{error:#}");
             }
         })?;

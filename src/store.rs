@@ -81,6 +81,12 @@ pub enum MetadataLookup {
     Concerts(u64),
 }
 
+pub enum ArtistPreparation {
+    FetchProfile,
+    CacheAvatar,
+    Ready,
+}
+
 pub enum RequestKind {
     Crawl,
     Metadata,
@@ -559,6 +565,30 @@ impl Store {
         Ok(())
     }
 
+    pub fn first_crawl_preparation(&self, id: u64, now: i64) -> Result<ArtistPreparation> {
+        let txn = self.db.begin_read()?;
+        if txn.open_table(ARTISTS)?.get(id)?.is_some() {
+            return Ok(ArtistPreparation::Ready);
+        }
+        let profiles = txn.open_table(PROFILES)?;
+        if let Some(profile) = read_artist_profile(&profiles, id)? {
+            return Ok(if profile.avatar.is_some_and(|url| !url.is_empty()) {
+                ArtistPreparation::CacheAvatar
+            } else {
+                ArtistPreparation::Ready
+            });
+        }
+        let checks = txn.open_table(IMAGE_CHECKS)?;
+        let due = checks
+            .get(ImageKind::Artist.key(id))?
+            .is_none_or(|last| now.saturating_sub(last.value()) >= DAY_MS);
+        Ok(if due {
+            ArtistPreparation::FetchProfile
+        } else {
+            ArtistPreparation::Ready
+        })
+    }
+
     pub fn next_metadata_lookup(&self, now: i64) -> Result<Option<MetadataLookup>> {
         let txn = self.db.begin_read()?;
         let ids = watched_ids(&txn.open_table(WATCHLIST)?)?;
@@ -642,11 +672,8 @@ impl Store {
         let mut jobs = Vec::new();
         let mut seen = HashSet::new();
         for id in ids {
-            if let Some(value) = profiles.get(id)? {
-                let profile: ArtistProfile = decode(value.value())?;
-                if let Some(source) = profile.avatar.filter(|url| !url.is_empty()) {
-                    jobs.push(image_task(&images, ImageKind::Artist, id, source)?);
-                }
+            if let Some(task) = artist_avatar_task(&profiles, &images, id)? {
+                jobs.push(task);
             }
             if let Some(value) = artists.get(id)? {
                 let artist: Artist = decode(value.value())?;
@@ -670,6 +697,14 @@ impl Store {
             }
         }
         Ok(jobs)
+    }
+
+    pub fn artist_avatar_task(&self, id: u64) -> Result<Option<ImageTask>> {
+        let txn = self.db.begin_read()?;
+        if txn.open_table(WATCHLIST)?.get(id)?.is_none() {
+            return Ok(None);
+        }
+        artist_avatar_task(&txn.open_table(PROFILES)?, &txn.open_table(IMAGES)?, id)
     }
 
     pub fn image(&self, kind: ImageKind, id: u64) -> Result<Option<CachedImage>> {
@@ -946,6 +981,28 @@ fn image_task(
         source,
         cached,
     })
+}
+
+fn read_artist_profile(
+    table: &impl ReadableTable<u64, &'static [u8]>,
+    id: u64,
+) -> Result<Option<ArtistProfile>> {
+    table
+        .get(id)?
+        .map(|value| decode(value.value()))
+        .transpose()
+}
+
+fn artist_avatar_task(
+    profiles: &impl ReadableTable<u64, &'static [u8]>,
+    images: &impl ReadableTable<(u8, u64), &'static [u8]>,
+    id: u64,
+) -> Result<Option<ImageTask>> {
+    read_artist_profile(profiles, id)?
+        .and_then(|profile| profile.avatar)
+        .filter(|url| !url.is_empty())
+        .map(|source| image_task(images, ImageKind::Artist, id, source))
+        .transpose()
 }
 
 fn read_settings(table: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<Settings> {
