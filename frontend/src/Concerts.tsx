@@ -113,8 +113,11 @@ export function ConcertFeed({ state, position, now }: {
   const empty = watchlist.length === 0 ? '添加你想关注的艺人，DJCat 会在下一轮查询演出。'
     : content.fetched_artists === 0 ? '等待首次抓取，找到的演出会显示在这里。'
     : '监控列表暂时没有即将开始或正在进行的演出。';
-  return <section className="event-feed" aria-labelledby="event-feed-title">
-    <h2 id="event-feed-title">演出列表</h2>
+  return <section className="event-feed" aria-labelledby="event-feed-title" aria-describedby="event-feed-count">
+    <div className="event-feed-heading">
+      <h2 id="event-feed-title">演出列表</h2>
+      <p id="event-feed-count">{content.event_count} 场即将开始或正在进行</p>
+    </div>
     {content.concert_order.length ? <div className="concert-grid">
       {content.concert_order.map(id => {
         const concert = content.concerts[id];

@@ -186,6 +186,7 @@ export function Watchlist({ state, add, remove, addButton, report }: {
             <Plus aria-hidden="true" />添加艺人
           </Button>
         </div>
+        <p className="watchlist-plan" role="status">{state.plan}</p>
       </CardHeader>
       {order.length ? <ul className="artist-grid">{order.map(id => <ArtistTile key={id} id={id}
         name={artistName(state, id)} tile={state.content.artist_tiles[id]} avatar={state.artists[id]}

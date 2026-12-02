@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { setNonce } from 'get-nonce';
 import { Settings } from 'lucide-react';
 import { StatusAlert } from '@/components/status-alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
@@ -184,10 +183,7 @@ function Management({ dashboard, refresh }: {
       openSettings={event => openDialog({ type: 'settings', opener: event.currentTarget })} />
     <main className="shell">
       <section className="events" aria-labelledby="events-title">
-        <div className="page-heading">
-          <div><h1 id="events-title">最近演出</h1><p className="subtitle">{content.event_count} 场即将开始或正在进行</p></div>
-          <Badge variant="outline" className="bg-card px-3 py-1.5 whitespace-normal text-sm text-muted-foreground tabular-nums">{state.plan}</Badge>
-        </div>
+        <h1 className="page-heading" id="events-title">最近演出</h1>
         {content.failed_artists > 0 && <StatusAlert warning className="mb-3">{content.failed_artists} 位艺人最近一次抓取失败，已有演出继续显示。</StatusAlert>}
         <Card className="event-overview gap-0 py-0">
           <ConcertMap tileKey={state.map_key} concerts={content.concerts} order={content.concert_order}
