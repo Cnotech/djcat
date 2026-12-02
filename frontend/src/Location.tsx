@@ -284,11 +284,11 @@ function LocationPicker({ tileKey, position, onConfirm }: {
     return () => { marker.remove(); };
   }, [draft, position, tileKey]);
 
-  return <Card id="picker-panel" className="mt-3 gap-2 p-3 shadow-none">
+  return <Card id="picker-panel" className="gap-2 p-3 shadow-none">
     <div ref={container} className="map-surface picker-surface" aria-label="选择我的位置" aria-describedby="picker-feedback" />
     <div className="picker-caption">
       <p className="settings-help" id="picker-feedback" role="status">
-        {draft ? '已标记位置，确认后应用。' : '点击地图标记你的位置，再确认。'}
+        {draft ? '已选位置' : '点击地图选点。'}
       </p>
       <Button type="button" disabled={!draft} onClick={() => { if (draft) onConfirm(draft); }}>使用此位置</Button>
     </div>
@@ -298,10 +298,11 @@ function LocationPicker({ tileKey, position, onConfirm }: {
 
 export function LocationSettings({ location, tileKey }: { location: LocationState; tileKey: string }) {
   const { position, temporary, savePosition } = location;
+  const locationSummary = useRef<HTMLParagraphElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController>(null);
-  const [search, setSearch] = useState<{ loading?: boolean; message?: string; places?: PlaceSearchMatch[] }>({});
+  const [search, setSearch] = useState<{ loading?: boolean; message?: string; warning?: boolean; places?: PlaceSearchMatch[] }>({});
   const [picker, setPicker] = useState(false);
   useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
@@ -324,62 +325,68 @@ export function LocationSettings({ location, tileKey }: { location: LocationStat
       const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(10000)]);
       const places = await findPlaces(query, tileKey, signal);
       if (request.current === pending) {
-        setSearch({ places, message: places.length ? '' : '未找到地点。试试城市名加街道、地址或地标。' });
+        setSearch({ places, message: places.length ? '' : '未找到地点，可以换个关键词。' });
       }
     } catch {
-      if (request.current === pending) setSearch({ message: '暂时无法搜索地点，可以在地图上选点。' });
+      if (request.current === pending) setSearch({ message: '地点搜索失败，可以改用地图选点。', warning: true });
     }
   }
 
-  return <>
-    <div className="location-summary">
-      <div><h3>我的位置</h3><p className="settings-help" role="status">
-        {position ? '当前位置 · ' + (position.name || '已设置') : '添加位置后，演出卡片会显示估算直线距离。'}
-        {temporary && ' 此位置仅应用于当前页面。'}
-      </p></div>
-      {position && <Button variant="link" size="sm" className="h-auto px-0" type="button" onClick={() => {
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+      <div className="min-w-0">
+        <p ref={locationSummary} className="font-medium [overflow-wrap:anywhere]" tabIndex={-1} role="status">
+          {position ? position.name || '已设置位置' : '未设置位置'}
+        </p>
+        {temporary && <p className="text-sm text-muted-foreground">此位置仅应用于当前页面。</p>}
+      </div>
+      {position && <Button variant="ghost" size="sm" type="button" onClick={() => {
         savePosition(null);
-        searchInput.current?.focus();
+        (searchInput.current ?? locationSummary.current)?.focus();
       }}>清除位置</Button>}
     </div>
-    <form className="place-search" onSubmit={searchPlaces}>
-      <Field className="gap-1.5">
-        <FieldLabel htmlFor="place-keyword">搜索地点</FieldLabel>
-        <div className="search-field">
-          <Input ref={searchInput} type="search" id="place-keyword" placeholder="城市、地址或地标"
-            maxLength={80} required disabled={!tileKey} onChange={clearSearch} />
-          <Button type="submit" disabled={!tileKey || search.loading}>
-            {search.loading && <Spinner aria-hidden="true" />}搜索
+    {tileKey ? <>
+      <form onSubmit={searchPlaces}>
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="place-keyword">搜索地点</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="search-field min-w-[min(100%,14rem)] flex-1">
+              <Input ref={searchInput} type="search" id="place-keyword" placeholder="城市、地址或地标"
+                maxLength={80} required onChange={clearSearch}
+                aria-describedby={search.message ? 'place-search-feedback' : undefined} />
+              <Button type="submit" disabled={search.loading}>
+                {search.loading && <Spinner aria-hidden="true" />}搜索
+              </Button>
+            </div>
+            <Button ref={pickerButton} variant="outline" type="button" aria-controls={picker ? 'picker-panel' : undefined}
+              aria-expanded={picker} onClick={() => {
+                clearSearch();
+                setPicker(!picker);
+              }}><MapPin aria-hidden="true" />{picker ? '收起地图' : '地图选点'}</Button>
+          </div>
+          {search.message && <p id="place-search-feedback"
+            className={'text-sm ' + (search.warning ? 'text-destructive' : 'text-muted-foreground')}
+            role={search.warning ? 'alert' : 'status'}>{search.message}</p>}
+        </Field>
+      </form>
+      {search.places && search.places.length > 0 && <ul className="search-results">
+        {search.places.map(({ location: place, address }, index) => <li key={index}>
+          <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
+            type="button" onClick={() => {
+              savePosition(place);
+              clearSearch();
+              searchInput.current?.focus();
+            }}>
+            {place.name}
+            {address && address !== place.name && <span className="text-xs text-muted-foreground">{address}</span>}
           </Button>
-        </div>
-      </Field>
-    </form>
-    {search.message && <p className="settings-help search-feedback" role="status">{search.message}</p>}
-    {search.places && search.places.length > 0 && <ul className="search-results">
-      {search.places.map(({ location: place, address }, index) => <li key={index}>
-        <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
-          type="button" onClick={() => {
-            savePosition(place);
-            clearSearch();
-            searchInput.current?.focus();
-          }}>
-          {place.name}
-          {address && address !== place.name && <span className="text-xs text-muted-foreground">{address}</span>}
-        </Button>
-      </li>)}
-    </ul>}
-    <div className="location-picker-actions">
-      <Button ref={pickerButton} variant="outline" type="button" aria-controls={picker ? 'picker-panel' : undefined}
-        aria-expanded={picker} disabled={!tileKey} onClick={() => {
-          clearSearch();
-          setPicker(!picker);
-        }}><MapPin aria-hidden="true" />{picker ? '收起地图' : '在地图上选点'}</Button>
-    </div>
-    {picker && <LocationPicker tileKey={tileKey} position={position} onConfirm={draft => {
-      savePosition(draft);
-      setPicker(false);
-      pickerButton.current?.focus();
-    }} />}
-    {!tileKey && <StatusAlert className="mt-3">配置天地图 Key 后即可搜索地点和地图选点。</StatusAlert>}
-  </>;
+        </li>)}
+      </ul>}
+      {picker && <LocationPicker tileKey={tileKey} position={position} onConfirm={draft => {
+        savePosition(draft);
+        setPicker(false);
+        pickerButton.current?.focus();
+      }} />}
+    </> : <StatusAlert>配置天地图 Key 后即可搜索地点和地图选点。</StatusAlert>}
+  </div>;
 }

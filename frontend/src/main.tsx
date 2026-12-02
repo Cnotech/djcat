@@ -95,6 +95,14 @@ function Management({ dashboard, refresh }: {
   useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   useEffect(() => {
+    if (feedback?.notice !== 'schedule-saved') return;
+    const timer = setTimeout(() => {
+      setFeedback(current => current === feedback ? undefined : current);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  useEffect(() => {
     if (initialLink.current) return;
     initialLink.current = true;
     const url = new URL(location.href);
@@ -114,7 +122,7 @@ function Management({ dashboard, refresh }: {
   const mutate: MutateDashboard = async (event, path, complete) => {
     event.preventDefault();
     if (pending.current) {
-      setFeedback({ message: '正在保存，请稍候。' });
+      setFeedback({ message: '正在保存，请稍候。', path });
       return;
     }
     const submittedFrom = activeDialog.current;
@@ -126,7 +134,7 @@ function Management({ dashboard, refresh }: {
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const restoreFocus = submitter instanceof HTMLButtonElement && document.activeElement === submitter;
     function report(result: FormFeedback) {
-      if (activeDialog.current === submittedFrom) setFeedback(result);
+      if (activeDialog.current === submittedFrom) setFeedback({ ...result, path });
       else showToast(result);
     }
     pending.current = path;
@@ -191,7 +199,8 @@ function Management({ dashboard, refresh }: {
         add={opener => openDialog({ type: 'add', opener })}
         remove={(id, opener) => openDialog({ type: 'remove', id, opener })} />
     </main>
-    {modal?.type === 'settings' && <SettingsDialog state={state} location={locationState} initialTab={modal.tab} {...dialog} />}
+    {modal?.type === 'settings' && <SettingsDialog state={state} location={locationState} initialTab={modal.tab}
+      clearFeedback={() => setFeedback(undefined)} {...dialog} />}
     {modal?.type === 'add' && <AddArtistDialog csrf={csrf} watchedIds={state.watchlist_order} {...dialog} />}
     {modal?.type === 'remove' && <RemoveArtistDialog id={modal.id} artist={artistName(state, modal.id)} {...dialog} />}
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-[60] sm:left-auto sm:max-w-sm" aria-live="polite">

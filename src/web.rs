@@ -485,16 +485,23 @@ async fn update_schedule(
     if form.csrf != *app.csrf {
         return invalid_form();
     }
-    let schedule = (|| -> Option<Schedule> {
-        Some(Schedule {
-            daily_start: parse_daily_start(form.daily_start.trim()).ok()?,
-            timezone: form.timezone.trim().parse().ok()?,
-            start_jitter_minutes: form.start_jitter_minutes.trim().parse().ok()?,
-        })
-    })();
-    let Some(schedule) = schedule.filter(|schedule| schedule.validate().is_ok()) else {
-        return form_outcome(&headers, "/?notice=schedule-invalid#settings");
+    let Ok(daily_start) = parse_daily_start(form.daily_start.trim()) else {
+        return form_outcome(&headers, "/?notice=schedule-time-invalid#settings");
     };
+    let Ok(timezone) = form.timezone.trim().parse() else {
+        return form_outcome(&headers, "/?notice=schedule-timezone-invalid#settings");
+    };
+    let Ok(start_jitter_minutes) = form.start_jitter_minutes.trim().parse() else {
+        return form_outcome(&headers, "/?notice=schedule-window-invalid#settings");
+    };
+    let schedule = Schedule {
+        daily_start,
+        timezone,
+        start_jitter_minutes,
+    };
+    if schedule.validate().is_err() {
+        return form_outcome(&headers, "/?notice=schedule-window-invalid#settings");
+    }
     let pacing = match (form.request_min_seconds, form.request_jitter_seconds) {
         (None, None) => None,
         (min, jitter) => {
@@ -502,10 +509,11 @@ async fn update_schedule(
                 let seconds: i64 = input?.trim().parse().ok()?;
                 seconds.max(0).try_into().ok()
             };
-            let (Some(min_seconds), Some(jitter_seconds)) =
-                (parse_seconds(min), parse_seconds(jitter))
-            else {
-                return form_outcome(&headers, "/?notice=schedule-pacing-invalid#settings");
+            let Some(min_seconds) = parse_seconds(min) else {
+                return form_outcome(&headers, "/?notice=schedule-pacing-min-invalid#settings");
+            };
+            let Some(jitter_seconds) = parse_seconds(jitter) else {
+                return form_outcome(&headers, "/?notice=schedule-pacing-jitter-invalid#settings");
             };
             Some(RequestPacing {
                 min_seconds,

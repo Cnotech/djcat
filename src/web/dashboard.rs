@@ -134,13 +134,9 @@ pub(super) fn manual_crawl_status(status: &Status) -> (bool, String) {
     match &status.manual_crawl {
         Some(batch) if batch.pending() && batch.started => (
             true,
-            format!(
-                "临时抓取中 · 已处理 {} / {} 位",
-                batch.cursor,
-                batch.artist_ids.len()
-            ),
+            format!("已处理 {} / {} 位", batch.cursor, batch.artist_ids.len()),
         ),
-        Some(batch) if batch.pending() => (true, "临时抓取已排队".into()),
+        Some(batch) if batch.pending() => (true, "已排队".into()),
         _ if status.artists.is_empty() => (false, "添加监控艺人后即可临时抓取。".into()),
         Some(_) => (false, "上次临时抓取已完成。".into()),
         None => (false, "对当前监控的艺人抓取一次。".into()),
@@ -153,6 +149,12 @@ pub(super) struct WechatState {
     disabled: bool,
     summary: String,
     details: String,
+    pending: usize,
+    failed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_sent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration_error: Option<String>,
 }
 
 pub(super) fn wechat_state(status: &Status, gateway_error: Option<&str>) -> WechatState {
@@ -162,24 +164,27 @@ pub(super) fn wechat_state(status: &Status, gateway_error: Option<&str>) -> Wech
         (true, Some(_)) => "需要配置",
         (false, _) => "已暂停",
     };
-    let details = if let Some(error) = gateway_error {
-        format!("{error}。请在部署环境中补齐配置。")
-    } else {
+    let configuration_error =
+        gateway_error.map(|error| format!("{error}。请在部署环境中补齐配置。"));
+    let last_sent = status
+        .last_sent_ms
+        .map(|sent| format_time(sent, status.settings.schedule.timezone));
+    let details = configuration_error.clone().unwrap_or_else(|| {
         let mut details = format!("{} 条等待重试", status.failed);
-        if let Some(sent) = status.last_sent_ms {
-            let _ = write!(
-                details,
-                " · 最近发送 {}",
-                format_time(sent, status.settings.schedule.timezone)
-            );
+        if let Some(sent) = &last_sent {
+            let _ = write!(details, " · 最近发送 {sent}");
         }
         details
-    };
+    });
     WechatState {
         enabled,
         disabled: !enabled && gateway_error.is_some(),
         summary: format!("{state} · {} 条待发送", status.pending),
         details,
+        pending: status.pending,
+        failed: status.failed,
+        last_sent,
+        configuration_error,
     }
 }
 

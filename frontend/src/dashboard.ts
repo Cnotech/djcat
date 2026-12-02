@@ -120,7 +120,12 @@ const messages = {
   'artists-exist': '这些艺人已在监控列表中。',
   'schedule-saved': '抓取计划已保存。',
   'schedule-invalid': '请检查时间和时区，随机窗口须在当天午夜前结束。',
+  'schedule-time-invalid': '请输入有效的启动时间。',
+  'schedule-timezone-invalid': '请输入有效的时区，例如 Asia/Shanghai。',
+  'schedule-window-invalid': '随机窗口须在当天午夜前结束。',
   'schedule-pacing-invalid': '请为两项请求间隔输入整数秒数。',
+  'schedule-pacing-min-invalid': '请输入有效的最短间隔秒数。',
+  'schedule-pacing-jitter-invalid': '请输入有效的随机追加秒数。',
   'schedule-run-queued': '临时抓取已提交，将按请求间隔依次抓取。',
   'schedule-run-busy': '已有一轮临时抓取在等待或进行中。',
   'schedule-run-empty': '请先添加要监控的艺人。',
@@ -129,11 +134,13 @@ const messages = {
   'wechat-unavailable': '请先补齐企业微信运行环境配置。',
 };
 const warnings = new Set([
-  'artist-invalid', 'artists-invalid', 'schedule-invalid', 'schedule-pacing-invalid', 'schedule-run-empty', 'wechat-unavailable',
+  'artist-invalid', 'artists-invalid', 'schedule-invalid', 'schedule-time-invalid', 'schedule-timezone-invalid',
+  'schedule-window-invalid', 'schedule-pacing-invalid', 'schedule-pacing-min-invalid', 'schedule-pacing-jitter-invalid',
+  'schedule-run-empty', 'wechat-unavailable',
 ]);
 
 export function noticeFeedback(notice: string): FormFeedback | undefined {
   if (Object.hasOwn(messages, notice)) {
-    return { message: messages[notice as keyof typeof messages], warning: warnings.has(notice) };
+    return { message: messages[notice as keyof typeof messages], warning: warnings.has(notice), notice };
   }
 }

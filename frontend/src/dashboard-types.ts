@@ -43,7 +43,15 @@ export interface DashboardState {
   map_key: string;
   schedule: CrawlSchedule;
   manual: { active: boolean; label: string };
-  wechat: { enabled: boolean; disabled: boolean; summary: string; details: string };
+  wechat: {
+    enabled: boolean;
+    disabled: boolean;
+    details: string;
+    pending: number;
+    failed: number;
+    last_sent?: string;
+    configuration_error?: string;
+  };
   content: {
     event_count: number;
     failed_artists: number;
@@ -77,4 +85,6 @@ export interface ArtistSearchResult {
 export interface FormFeedback {
   message: string;
   warning?: boolean;
+  notice?: string;
+  path?: string;
 }
