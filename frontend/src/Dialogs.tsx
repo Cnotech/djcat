@@ -238,8 +238,9 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
     : feedback?.notice?.startsWith('schedule-run-') ? manualPath : schedulePath);
   const wechatFeedback = feedbackPath === wechatPath && feedback?.warning ? feedback : undefined;
   const configurationError = wechat.configuration_error ?? (wechat.disabled ? wechat.details : undefined);
+  const hasPendingNotifications = wechat.pending > 0;
   const queueStatus = configurationError ? '需配置' : !wechat.enabled ? '已暂停'
-    : wechat.pending > 0 || wechat.failed > 0 ? '有待处理' : '空闲';
+    : hasPendingNotifications ? '有待处理' : '空闲';
   const queueIssue = [
     configurationError,
     wechat.failed > 0 ? `${wechat.failed} 条通知发送失败，等待重试。` : undefined,
@@ -277,19 +278,24 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-semibold" id="wechat-queue-title">发送队列</h3>
             <div className="flex shrink-0 items-center gap-2" role="status">
-              <Popover>
+              {(hasPendingNotifications || wechat.last_sent) && <Popover>
                 <PopoverTrigger asChild>
-                  <Button variant="ghost" size="xs" type="button" className="text-sm font-normal text-muted-foreground tabular-nums"
+                  {hasPendingNotifications ? <Button variant="ghost" size="xs" type="button"
+                    className="text-sm font-normal text-muted-foreground tabular-nums"
                     aria-label={`发送队列详情，待重试 ${wechat.failed} 条，待发送共 ${wechat.pending} 条`}>
                     <span aria-hidden="true">{wechat.failed}/{wechat.pending}</span>
-                  </Button>
+                  </Button> : <Badge asChild variant="secondary" className="cursor-pointer hover:bg-secondary/80">
+                    <button type="button" aria-label={`发送队列${queueStatus}，查看最近发送时间`}>{queueStatus}</button>
+                  </Badge>}
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-auto space-y-1 px-3 py-2 text-sm" aria-label="发送队列详情">
-                  <p>待重试 / 待发送总数</p>
-                  {wechat.last_sent && <p className="text-muted-foreground">最近发送 {wechat.last_sent}</p>}
+                  {hasPendingNotifications && <p>待重试 / 待发送总数</p>}
+                  {wechat.last_sent && <p className={hasPendingNotifications ? 'text-muted-foreground' : undefined}>
+                    最近发送 {wechat.last_sent}
+                  </p>}
                 </PopoverContent>
-              </Popover>
-              <Badge variant="secondary">{queueStatus}</Badge>
+              </Popover>}
+              {(hasPendingNotifications || !wechat.last_sent) && <Badge variant="secondary">{queueStatus}</Badge>}
             </div>
           </div>
           {queueIssue && <div id="wechat-queue-issue"><StatusAlert warning>{queueIssue}</StatusAlert></div>}
