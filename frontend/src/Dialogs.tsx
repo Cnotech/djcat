@@ -180,10 +180,7 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
         });
       }}>
       <section aria-labelledby="daily-schedule-title">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 className="font-semibold" id="daily-schedule-title">每日抓取</h3>
-          {canRun && <p className="text-sm text-muted-foreground tabular-nums" role="status">{state.plan}</p>}
-        </div>
+        <h3 className="mb-3 font-semibold" id="daily-schedule-title">每日抓取</h3>
         <div className="grid gap-3 sm:grid-cols-[1fr_1.15fr_1fr]">{dailyFields.map(field)}</div>
       </section>
       <Collapsible className="rounded-md border" open={pacingOpen} onOpenChange={setPacingOpen}>
@@ -210,12 +207,15 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
         <InlineFeedback value={saveFeedback} />
       </div>}
       <div className="ms-auto flex flex-wrap justify-end gap-2">
-        <form aria-busy={busy === manualPath} onSubmit={event => mutate(event, manualPath)}>
-          <Button variant="outline" type="submit" disabled={state.manual.active || !canRun || busy !== null}
-            aria-describedby={!note && manualStatus ? 'manual-crawl-status' : undefined}>
-            立即抓取
-          </Button>
-        </form>
+        <div className="flex min-w-0 items-center gap-2">
+          {canRun && <p className="min-w-0 text-end text-sm text-muted-foreground tabular-nums [overflow-wrap:anywhere]" role="status">{state.plan}</p>}
+          <form className="shrink-0" aria-busy={busy === manualPath} onSubmit={event => mutate(event, manualPath)}>
+            <Button variant="outline" type="submit" disabled={state.manual.active || !canRun || busy !== null}
+              aria-describedby={!note && manualStatus ? 'manual-crawl-status' : undefined}>
+              立即抓取
+            </Button>
+          </form>
+        </div>
         <Button type="submit" form="crawl-schedule-form" disabled={busy !== null || Boolean(timeWindow.error)}>
           保存计划
         </Button>
