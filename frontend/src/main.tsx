@@ -12,6 +12,7 @@ import { artistName, ConcertFeed, concertTiming } from './Concerts';
 import { HttpError, noticeFeedback, readJson, useDashboard } from './dashboard';
 import type { DashboardSnapshot, FormFeedback } from './dashboard-types';
 import { AddArtistDialog, RemoveArtistDialog, SettingsDialog, type MutateDashboard, type SettingsTab } from './Dialogs';
+import brandMark from './favicon.svg?no-inline';
 import { ConcertMap, useLocation } from './Location';
 import { Watchlist } from './Watchlist';
 import './status.css';
@@ -46,7 +47,10 @@ function Header({ openSettings, settingsButton }: {
 }) {
   return <header className="site-header">
     <div className="shell header-content">
-      <a className="brand" href="/" aria-label="DJCat 首页"><span className="brand-mark" aria-hidden="true">♪</span>DJCat</a>
+      <a className="brand" href="/" aria-label="DJCat 首页">
+        <img className="brand-mark" src={brandMark} alt="" />
+        DJCat
+      </a>
       <Button ref={settingsButton} variant="outline" type="button" aria-haspopup="dialog" disabled={!openSettings}
         onClick={openSettings}><Settings aria-hidden="true" />设置</Button>
     </div>
