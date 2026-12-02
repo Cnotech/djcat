@@ -19,15 +19,21 @@ use crate::{
 
 const DEFAULT_ARTIST_ID: &str = "747030";
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let action = args.next();
     match action.as_deref() {
         Some("serve") => {
             let path = args.next().unwrap_or_else(|| "config.toml".into());
             ensure!(args.next().is_none(), "用法：djcat serve [config.toml]");
-            serve(Path::new(&path)).await
+            let path = Path::new(&path);
+            // Load process variables before Tokio or the service starts any threads.
+            load_service_env(path)?;
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("无法启动异步运行时")?
+                .block_on(serve(path))
         }
         Some("--help" | "-h") => {
             println!("用法：djcat [歌手 ID] 或 djcat serve [config.toml]");
@@ -40,8 +46,20 @@ async fn main() -> Result<()> {
                 .unwrap_or(DEFAULT_ARTIST_ID)
                 .parse()
                 .context("歌手 ID 必须是正整数")?;
-            tokio::task::spawn_blocking(move || lookup(id.get())).await?
+            lookup(id.get())
         }
+    }
+}
+
+fn load_service_env(config_path: &Path) -> Result<()> {
+    let path = config_path.with_file_name(".env");
+    match dotenvy::from_path(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.not_found() => Ok(()),
+        Err(dotenvy::Error::LineParse(..)) => {
+            Err(anyhow!("无法解析 {}，请检查文件语法", path.display()))
+        }
+        Err(error) => Err(error).with_context(|| format!("无法读取 {}", path.display())),
     }
 }
 

@@ -9,6 +9,7 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "ws"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
+dotenvy = "0.15"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 rand = "0.9"
 redb = "5"
