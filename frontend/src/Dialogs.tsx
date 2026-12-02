@@ -53,7 +53,9 @@ function FormDialog({ id, title, wide, feedback, initialFocus, onClose, children
 }) {
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent id={id} showCloseButton={false} aria-describedby={undefined}
-      className={'max-h-[calc(100dvh-2rem)] overflow-y-auto ' + (wide ? 'sm:max-w-[39rem]' : 'sm:max-w-[26rem]')}
+      className={'max-h-[calc(100dvh-2rem)] overflow-y-auto ' + (wide
+        ? 'max-w-[calc(100%-1rem)] p-3 sm:max-w-[min(47rem,calc(100%-2rem))] sm:p-6'
+        : 'sm:max-w-[26rem]')}
       onCloseAutoFocus={event => event.preventDefault()}
       onOpenAutoFocus={event => {
         const target = initialFocus?.current;
@@ -188,8 +190,8 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
       <Collapsible className="rounded-md border" open={pacingOpen} onOpenChange={setPacingOpen}>
         <CollapsibleTrigger asChild>
           <Button variant="ghost" type="button" className="h-auto w-full justify-start rounded-md px-3 py-2.5 text-left [&[data-state=open]>svg]:rotate-180">
-            <span className="font-semibold">请求间隔</span>
-            <span className="ms-auto text-xs text-muted-foreground tabular-nums">{pacingRange}</span>
+            <span className="shrink-0 font-semibold">请求间隔</span>
+            <span className="ms-auto text-right text-xs whitespace-normal text-muted-foreground tabular-nums [overflow-wrap:anywhere]">{pacingRange}</span>
             <ChevronDown className="transition-transform" aria-hidden="true" />
           </Button>
         </CollapsibleTrigger>
@@ -208,7 +210,7 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
           <p className="text-sm text-muted-foreground" role="status" id="manual-crawl-status">{manualStatus}</p>}
         <InlineFeedback value={saveFeedback} />
       </div>}
-      <div className="ms-auto flex shrink-0 gap-2">
+      <div className="ms-auto flex flex-wrap justify-end gap-2">
         <form aria-busy={busy === manualPath} onSubmit={event => mutate(event, manualPath)}>
           <Button variant="outline" type="submit" disabled={state.manual.active || !canRun || busy !== null}
             aria-describedby={!note && manualStatus ? 'manual-crawl-status' : undefined}>
@@ -249,8 +251,9 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
 
   return <FormDialog id="settings" title="运行设置" wide
     initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
-    <Tabs defaultValue={initialTab || 'schedule'} className="gap-4">
-      <TabsList aria-label="设置分类" className="grid w-full grid-cols-3">
+    <Tabs defaultValue={initialTab || 'schedule'} orientation="vertical"
+      className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 sm:gap-4">
+      <TabsList aria-label="设置分类" className="w-20 gap-1 sm:w-28 *:data-[slot=tabs-trigger]:min-h-9">
         <TabsTrigger value="schedule">抓取计划</TabsTrigger>
         <TabsTrigger value="location">我的位置</TabsTrigger>
         <TabsTrigger value="wechat">企业微信</TabsTrigger>
