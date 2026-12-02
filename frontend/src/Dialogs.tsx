@@ -19,7 +19,7 @@ import { artistBatchPath, artistIdsJson } from './artist-ids';
 import { readJson } from './dashboard';
 import type { ArtistSearchResult, CrawlSchedule, DashboardState, FormFeedback } from './dashboard-types';
 import { LocationSettings, type LocationState } from './Location';
-import { TimePicker, TimeZoneSelect } from './ScheduleInputs';
+import { TimeZoneSelect } from './ScheduleInputs';
 
 export type MutateDashboard = (
   event: FormEvent<HTMLFormElement>,
@@ -81,7 +81,7 @@ const manualPath = schedulePath + '/run';
 const wechatPath = '/settings/wechat';
 
 const dailyFields = [
-  { name: 'daily_start', label: '启动时间' },
+  { name: 'daily_start', label: '启动时间', type: 'time', step: 1, className: 'appearance-none bg-background px-2 tabular-nums' },
   { name: 'timezone', label: '时区' },
   { name: 'start_jitter_minutes', label: '随机窗口（分钟）', type: 'number', min: 0, max: 1439 },
 ] as const;
@@ -153,12 +153,11 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
       setDraft(current => ({ ...current, [name]: value }));
       if (feedback) clearFeedback();
     }
-    const Picker = name === 'daily_start' ? TimePicker : name === 'timezone' ? TimeZoneSelect : null;
     return <Field key={name} className="min-w-0 gap-1.5">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      {Picker ? <>
+      {name === 'timezone' ? <>
         <input type="hidden" name={name} value={value} />
-        <Picker id={id} value={value} invalid={Boolean(error)} describedBy={describedBy} onChange={change} />
+        <TimeZoneSelect id={id} value={value} invalid={Boolean(error)} describedBy={describedBy} onChange={change} />
       </> : <Input id={id} name={name} value={value}
         aria-invalid={error ? true : undefined} aria-describedby={describedBy}
         onChange={event => change(event.target.value)} required {...properties} />}
@@ -181,7 +180,7 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
       }}>
       <section aria-labelledby="daily-schedule-title">
         <h3 className="mb-3 font-semibold" id="daily-schedule-title">每日抓取</h3>
-        <div className="grid gap-3 sm:grid-cols-[1fr_1.15fr_1fr]">{dailyFields.map(field)}</div>
+        <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-[1fr_1.15fr_1fr]">{dailyFields.map(field)}</div>
       </section>
       <Collapsible className="rounded-md border" open={pacingOpen} onOpenChange={setPacingOpen}>
         <CollapsibleTrigger asChild>
