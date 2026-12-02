@@ -90,6 +90,7 @@ function createMap(
   options?: L.MapOptions,
 ) {
   const map = L.map(container, { scrollWheelZoom: true, zoomSnap: 0.5, minZoom: 1, maxZoom: 18, ...options });
+  map.attributionControl.setPrefix(false);
   map.fitBounds(chinaView, { padding: [14, 14], animate: false });
   if (tileKey) {
     for (const layer of ['vec', 'cva']) {

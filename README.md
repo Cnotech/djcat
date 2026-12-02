@@ -58,6 +58,8 @@ cargo run --locked -- serve
 
 地图使用天地图 WMTS 的矢量底图和中文注记，地点搜索使用天地图地名搜索 API。在[天地图服务中心的「我的应用」](https://cloudcenter.tianditu.gov.cn/center/development/myApp)登录后创建浏览器端应用，按实际访问地址配置域名限制，然后在 `.env` 中设置 `TIANDITU_WEB_KEY`。
 
+部署后的 `/assets/licenses.md` 提供 Leaflet 等前端依赖的许可证。
+
 ## 企业微信
 
 将下列环境变量填入 `.env`，再到管理页开启通知。
