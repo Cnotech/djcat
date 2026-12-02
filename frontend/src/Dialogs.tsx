@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { Check, ChevronDown, X } from 'lucide-react';
+import { CalendarClock, Check, ChevronDown, MapPin, MessageCircle, X } from 'lucide-react';
 import { StatusAlert } from '@/components/status-alert';
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -14,7 +14,6 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { artistBatchPath, artistIdsJson } from './artist-ids';
 import { readJson } from './dashboard';
@@ -225,15 +224,22 @@ function ScheduleSettings({ state, mutate, busy, feedback, manualFeedback, clear
   </>;
 }
 
-export type SettingsTab = 'schedule' | 'location' | 'wechat';
+const settingsSections = [
+  { id: 'schedule', label: '抓取计划', icon: CalendarClock },
+  { id: 'location', label: '我的位置', icon: MapPin },
+  { id: 'wechat', label: '企业微信', icon: MessageCircle },
+] as const;
 
-export function SettingsDialog({ state, location, mutate, busy, initialTab, feedback, clearFeedback, ...dialog }: DashboardDialogProps & {
+export type SettingsSection = (typeof settingsSections)[number]['id'];
+
+export function SettingsDialog({ state, location, mutate, busy, initialSection, feedback, clearFeedback, ...dialog }: DashboardDialogProps & {
   state: DashboardState;
   location: LocationState;
-  initialTab?: SettingsTab;
+  initialSection?: SettingsSection;
   clearFeedback: () => void;
 }) {
   const { wechat } = state;
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? 'schedule');
   const wechatToggle = useRef<HTMLButtonElement>(null);
   const wechatForm = useRef<HTMLFormElement>(null);
   const feedbackPath = feedback?.path ?? (feedback?.notice?.startsWith('wechat-') ? wechatPath
@@ -250,62 +256,67 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
   ].filter(Boolean).join(' ');
 
   return <FormDialog id="settings" title="运行设置" wide
-    initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
-    <Tabs defaultValue={initialTab || 'schedule'} orientation="vertical"
-      className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 sm:gap-6">
-      <TabsList aria-label="设置分类"
-        className="w-20 gap-1 sm:w-28 *:data-[slot=tabs-trigger]:min-h-9 *:data-[slot=tabs-trigger]:justify-center">
-        <TabsTrigger value="schedule">抓取计划</TabsTrigger>
-        <TabsTrigger value="location">我的位置</TabsTrigger>
-        <TabsTrigger value="wechat">企业微信</TabsTrigger>
-      </TabsList>
-      <TabsContent value="schedule" forceMount className="data-[state=inactive]:hidden">
-        <ScheduleSettings state={state} mutate={mutate} busy={busy} clearFeedback={clearFeedback}
-          feedback={feedbackPath === schedulePath ? feedback : undefined}
-          manualFeedback={feedbackPath === manualPath ? feedback : undefined} />
-      </TabsContent>
-      <TabsContent value="location">
-        <LocationSettings location={location} tileKey={state.map_key} />
-      </TabsContent>
-      <TabsContent value="wechat" className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <label className="font-semibold" htmlFor="wechat-notifications">企业微信通知</label>
-          <form ref={wechatForm} aria-busy={busy === wechatPath}
-            onSubmit={event => mutate(event, wechatPath)}>
-            <input type="hidden" name="enabled" value={String(!wechat.enabled)} />
-            <Switch ref={wechatToggle} id="wechat-notifications" type="button" checked={wechat.enabled}
-              aria-describedby={configurationError ? 'wechat-queue-issue' : undefined}
-              disabled={wechat.disabled || busy !== null} onCheckedChange={() => wechatForm.current?.requestSubmit()} />
-          </form>
+    initialFocus={initialSection === 'wechat' ? wechatToggle : undefined} {...dialog}>
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 sm:gap-x-5">
+      <nav aria-label="设置分类" className="w-20 border-e pe-1 sm:w-36 sm:pe-3">
+        <ul className="space-y-1">
+          {settingsSections.map(({ id, label, icon: Icon }) => <li key={id}>
+            <Button id={'settings-nav-' + id} variant="ghost" type="button"
+              aria-controls="settings-section" aria-current={section === id || undefined}
+              className="w-full justify-start px-2 text-muted-foreground has-[>svg]:px-2 aria-[current=true]:bg-accent aria-[current=true]:font-semibold aria-[current=true]:text-accent-foreground"
+              onClick={() => setSection(id)}>
+              <Icon className="hidden sm:block" aria-hidden="true" />{label}
+            </Button>
+          </li>)}
+        </ul>
+      </nav>
+      <section id="settings-section" aria-labelledby={'settings-nav-' + section}>
+        <div hidden={section !== 'schedule'}>
+          <ScheduleSettings state={state} mutate={mutate} busy={busy} clearFeedback={clearFeedback}
+            feedback={feedbackPath === schedulePath ? feedback : undefined}
+            manualFeedback={feedbackPath === manualPath ? feedback : undefined} />
         </div>
-        <section className="space-y-2 border-t pt-3" aria-labelledby="wechat-queue-title">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-semibold" id="wechat-queue-title">发送队列</h3>
-            <div className="flex shrink-0 items-center gap-2" role="status">
-              {(hasPendingNotifications || wechat.last_sent) && <Popover>
-                <PopoverTrigger asChild>
-                  {hasPendingNotifications ? <Button variant="ghost" size="xs" type="button"
-                    className="text-sm font-normal text-muted-foreground tabular-nums"
-                    aria-label={`发送队列详情，待重试 ${wechat.failed} 条，待发送共 ${wechat.pending} 条`}>
-                    <span aria-hidden="true">{wechat.failed}/{wechat.pending}</span>
-                  </Button> : <Badge asChild variant="secondary" className="cursor-pointer hover:bg-secondary/80">
-                    <button type="button" aria-label={`发送队列${queueStatus}，查看最近发送时间`}>{queueStatus}</button>
-                  </Badge>}
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-auto space-y-1 px-3 py-2 text-sm" aria-label="发送队列详情">
-                  {hasPendingNotifications && <p>待重试 / 待发送总数</p>}
-                  {wechat.last_sent && <p className={hasPendingNotifications ? 'text-muted-foreground' : undefined}>
-                    最近发送 {wechat.last_sent}
-                  </p>}
-                </PopoverContent>
-              </Popover>}
-              {(hasPendingNotifications || !wechat.last_sent) && <Badge variant="secondary">{queueStatus}</Badge>}
-            </div>
+        {section === 'location' && <LocationSettings location={location} tileKey={state.map_key} />}
+        {section === 'wechat' && <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <label className="font-semibold" htmlFor="wechat-notifications">企业微信通知</label>
+            <form ref={wechatForm} aria-busy={busy === wechatPath}
+              onSubmit={event => mutate(event, wechatPath)}>
+              <input type="hidden" name="enabled" value={String(!wechat.enabled)} />
+              <Switch ref={wechatToggle} id="wechat-notifications" type="button" checked={wechat.enabled}
+                aria-describedby={configurationError ? 'wechat-queue-issue' : undefined}
+                disabled={wechat.disabled || busy !== null} onCheckedChange={() => wechatForm.current?.requestSubmit()} />
+            </form>
           </div>
-          {queueIssue && <div id="wechat-queue-issue"><StatusAlert warning>{queueIssue}</StatusAlert></div>}
-        </section>
-      </TabsContent>
-    </Tabs>
+          <section className="space-y-2 border-t pt-3" aria-labelledby="wechat-queue-title">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold" id="wechat-queue-title">发送队列</h3>
+              <div className="flex shrink-0 items-center gap-2" role="status">
+                {(hasPendingNotifications || wechat.last_sent) && <Popover>
+                  <PopoverTrigger asChild>
+                    {hasPendingNotifications ? <Button variant="ghost" size="xs" type="button"
+                      className="text-sm font-normal text-muted-foreground tabular-nums"
+                      aria-label={`发送队列详情，待重试 ${wechat.failed} 条，待发送共 ${wechat.pending} 条`}>
+                      <span aria-hidden="true">{wechat.failed}/{wechat.pending}</span>
+                    </Button> : <Badge asChild variant="secondary" className="cursor-pointer hover:bg-secondary/80">
+                      <button type="button" aria-label={`发送队列${queueStatus}，查看最近发送时间`}>{queueStatus}</button>
+                    </Badge>}
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-auto space-y-1 px-3 py-2 text-sm" aria-label="发送队列详情">
+                    {hasPendingNotifications && <p>待重试 / 待发送总数</p>}
+                    {wechat.last_sent && <p className={hasPendingNotifications ? 'text-muted-foreground' : undefined}>
+                      最近发送 {wechat.last_sent}
+                    </p>}
+                  </PopoverContent>
+                </Popover>}
+                {(hasPendingNotifications || !wechat.last_sent) && <Badge variant="secondary">{queueStatus}</Badge>}
+              </div>
+            </div>
+            {queueIssue && <div id="wechat-queue-issue"><StatusAlert warning>{queueIssue}</StatusAlert></div>}
+          </section>
+        </div>}
+      </section>
+    </div>
   </FormDialog>;
 }
 

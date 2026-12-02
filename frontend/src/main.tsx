@@ -11,7 +11,7 @@ import { artistBatchPath } from './artist-ids';
 import { artistName, ConcertFeed, concertTiming } from './Concerts';
 import { HttpError, noticeFeedback, readJson, useDashboard } from './dashboard';
 import type { DashboardSnapshot, FormFeedback } from './dashboard-types';
-import { AddArtistDialog, RemoveArtistDialog, SettingsDialog, type MutateDashboard, type SettingsTab } from './Dialogs';
+import { AddArtistDialog, RemoveArtistDialog, SettingsDialog, type MutateDashboard, type SettingsSection } from './Dialogs';
 import brandMark from './favicon.svg?no-inline';
 import { ConcertMap, useLocation } from './Location';
 import { Watchlist } from './Watchlist';
@@ -24,7 +24,7 @@ const dashboardChanges = new Set([
 ]);
 
 type DashboardDialog = (
-  { type: 'settings'; tab?: SettingsTab } | { type: 'add' } | { type: 'remove'; id: string }
+  { type: 'settings'; section?: SettingsSection } | { type: 'add' } | { type: 'remove'; id: string }
 ) & { opener?: HTMLElement | null };
 
 function useClock() {
@@ -112,7 +112,7 @@ function Management({ dashboard, refresh }: {
     const notice = url.searchParams.get('notice') || '';
     const result = noticeFeedback(notice);
     if (url.hash === '#settings' || notice.startsWith('schedule-') || notice.startsWith('wechat-')) {
-      openDialog({ type: 'settings', tab: notice.startsWith('wechat-') ? 'wechat' : 'schedule', opener: settingsButton.current }, result);
+      openDialog({ type: 'settings', section: notice.startsWith('wechat-') ? 'wechat' : 'schedule', opener: settingsButton.current }, result);
     } else if (notice === 'artist-exists' || notice === 'artist-invalid') {
       openDialog({ type: 'add', opener: addButton.current }, result);
     } else if (result) showToast(result);
@@ -199,7 +199,7 @@ function Management({ dashboard, refresh }: {
         add={opener => openDialog({ type: 'add', opener })}
         remove={(id, opener) => openDialog({ type: 'remove', id, opener })} />
     </main>
-    {modal?.type === 'settings' && <SettingsDialog state={state} location={locationState} initialTab={modal.tab}
+    {modal?.type === 'settings' && <SettingsDialog state={state} location={locationState} initialSection={modal.section}
       clearFeedback={() => setFeedback(undefined)} {...dialog} />}
     {modal?.type === 'add' && <AddArtistDialog csrf={csrf} watchedIds={state.watchlist_order} {...dialog} />}
     {modal?.type === 'remove' && <RemoveArtistDialog id={modal.id} artist={artistName(state, modal.id)} {...dialog} />}
