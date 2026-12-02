@@ -71,6 +71,41 @@ struct ProfileResponse {
     artist: Option<ArtistProfile>,
 }
 
+#[derive(Deserialize)]
+struct ArtistSearchResponse {
+    code: u32,
+    result: Option<ArtistSearchResult>,
+}
+
+impl ArtistSearchResponse {
+    fn into_matches(self) -> Result<Vec<ArtistMatch>> {
+        ensure!(
+            self.code == 200,
+            "网易云艺人搜索返回业务状态码 {}",
+            self.code
+        );
+        let mut artists = self
+            .result
+            .and_then(|result| result.artists)
+            .unwrap_or_default();
+        artists.retain(|artist| artist.id != 0 && !artist.name.trim().is_empty());
+        Ok(artists)
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtistSearchResult {
+    artists: Option<Vec<ArtistMatch>>,
+}
+
+#[derive(Deserialize)]
+pub struct ArtistMatch {
+    pub id: u64,
+    pub name: String,
+    #[serde(rename = "trans")]
+    pub translated_name: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Concert {
@@ -195,6 +230,21 @@ impl Client {
         result.artist.context("艺人资料为空")
     }
 
+    pub fn search_artists(&self, keyword: &str) -> Result<Vec<ArtistMatch>> {
+        let mut response = self
+            .agent
+            .post("https://music.163.com/api/search/suggest/web")
+            .header("Accept", "application/json")
+            .header("Referer", "https://music.163.com/")
+            .send_form([("s", keyword)])
+            .context("请求网易云艺人搜索失败")?;
+        let response: ArtistSearchResponse = response
+            .body_mut()
+            .read_json()
+            .context("解析网易云艺人搜索结果失败")?;
+        response.into_matches()
+    }
+
     fn request_page(&self, artist_id: &str, referer: &str, offset: usize) -> Result<ConcertPage> {
         let mut response = self
             .agent
@@ -221,5 +271,39 @@ impl Client {
             page.code
         );
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArtistSearchResponse;
+
+    #[test]
+    fn search_suggestions_use_the_artist_group_in_upstream_order() -> anyhow::Result<()> {
+        let response: ArtistSearchResponse = serde_json::from_str(
+            r#"{"code":200,"result":{
+                "artists":[{"id":6452,"name":"周杰伦"},{"id":1871,"name":"周深"}],
+                "songs":[{"artists":[{"id":9621,"name":"王菲"}]}]
+            }}"#,
+        )?;
+        let ids: Vec<_> = response
+            .into_matches()?
+            .into_iter()
+            .map(|artist| artist.id)
+            .collect();
+        assert_eq!(ids, [6452, 1871]);
+        Ok(())
+    }
+
+    #[test]
+    fn search_suggestions_can_have_no_artist_group() -> anyhow::Result<()> {
+        for body in [
+            r#"{"code":200}"#,
+            r#"{"code":200,"result":{"playlists":[]}}"#,
+        ] {
+            let response: ArtistSearchResponse = serde_json::from_str(body)?;
+            assert!(response.into_matches()?.is_empty());
+        }
+        Ok(())
     }
 }

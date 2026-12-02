@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
+    concerts::Client,
     config::{RequestPacing, Schedule, parse_daily_start},
     images::content_type,
     scheduler::now_ms,
@@ -25,6 +26,7 @@ use crate::{
 #[derive(Clone)]
 struct App {
     store: Arc<Store>,
+    search_client: Arc<Client>,
     image_directory: Arc<PathBuf>,
     scheduler: Thread,
     notifier: Option<Thread>,
@@ -70,12 +72,14 @@ pub fn router(
         .route("/media-status", get(media_status))
         .route("/images/{kind}/{id}/{file}", get(image))
         .route("/artists", post(add_artist))
+        .route("/artists/search", post(search_artists))
         .route("/artists/{id}/remove", post(remove_artist))
         .route("/settings/schedule", post(update_schedule))
         .route("/settings/schedule/run", post(run_manual_crawl))
         .route("/settings/wechat", post(update_wechat))
         .with_state(App {
             store,
+            search_client: Arc::new(Client::new()),
             image_directory,
             scheduler,
             notifier,
@@ -392,6 +396,12 @@ struct ArtistForm {
 }
 
 #[derive(Deserialize)]
+struct ArtistSearchForm {
+    csrf: String,
+    keyword: String,
+}
+
+#[derive(Deserialize)]
 struct CsrfForm {
     csrf: String,
 }
@@ -410,6 +420,43 @@ struct ScheduleForm {
 struct WechatForm {
     csrf: String,
     enabled: bool,
+}
+
+async fn search_artists(State(app): State<App>, Form(form): Form<ArtistSearchForm>) -> Response {
+    if form.csrf != *app.csrf {
+        return invalid_form();
+    }
+    let keyword = form.keyword.trim();
+    if keyword.is_empty() || keyword.chars().count() > 80 {
+        return (StatusCode::BAD_REQUEST, "请输入 1 至 80 字的艺人名称").into_response();
+    }
+    let error = match tokio::task::spawn_blocking(move || {
+        app.search_client.search_artists(form.keyword.trim())
+    })
+    .await
+    {
+        Ok(Ok(artists)) => {
+            let results: Vec<_> = artists
+                .into_iter()
+                .map(|artist| {
+                    json!({
+                        "id": artist.id.to_string(),
+                        "name": artist.name,
+                        "translated_name": artist.translated_name,
+                    })
+                })
+                .collect();
+            return (
+                [(header::CONTENT_TYPE, "application/json")],
+                json!(results).to_string(),
+            )
+                .into_response();
+        }
+        Ok(Err(error)) => error,
+        Err(error) => error.into(),
+    };
+    eprintln!("搜索艺人失败：{error:#}");
+    (StatusCode::BAD_GATEWAY, "暂时无法搜索网易云艺人").into_response()
 }
 
 async fn add_artist(State(app): State<App>, Form(form): Form<ArtistForm>) -> Response {

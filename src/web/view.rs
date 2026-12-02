@@ -330,7 +330,7 @@ fn render_location_settings(html: &mut String, map_available: bool) {
 <label for="place-keyword">搜索地点</label><div class="search-field">
 <input type="search" name="keyword" id="place-keyword" placeholder="城市、地址或地标" maxlength="80" required{disabled}>
 <button class="button primary" type="submit"{disabled}>搜索</button></div></form>
-<p class="settings-help place-feedback" data-place-feedback role="status" hidden></p><ul class="place-results" data-place-results hidden></ul>
+<p class="settings-help search-feedback" data-place-feedback role="status" hidden></p><ul class="search-results" data-place-results hidden></ul>
 <div class="location-picker-actions"><button class="button outline" type="button" aria-controls="picker-panel" aria-expanded="false" data-map-pick{disabled}>在地图上选点</button></div>
 <div id="picker-panel" class="picker-panel" hidden><div id="location-picker" class="map-surface picker-surface" aria-label="选择我的位置" aria-describedby="picker-feedback"></div>
 <div class="picker-caption"><p class="settings-help" id="picker-feedback" data-picker-feedback role="status">点击地图设定位置。</p>
@@ -628,8 +628,14 @@ fn render_artist_dialogs(html: &mut String, csrf: &str, notice: Option<&str>) {
     }
     let _ = write!(
         html,
-        r#"</div><form action="/artists" method="post" data-dashboard-form="add-artist"><input type="hidden" name="csrf" value="{csrf}">
-<label class="field">网易云艺人 ID<input id="artist-id" name="id" inputmode="numeric" pattern="[0-9]+" maxlength="20" required autofocus></label>
+        r#"</div><form method="dialog" data-artist-search>
+<label for="artist-keyword">网易云艺人名称</label><div class="search-field">
+<input type="search" id="artist-keyword" name="keyword" maxlength="80" required autofocus>
+<button class="button outline" type="submit">搜索</button></div></form>
+<p class="settings-help search-feedback" data-artist-search-feedback role="status"></p>
+<ul class="search-results" data-artist-search-results aria-label="艺人搜索结果" hidden></ul>
+<form class="artist-add-form" action="/artists" method="post" data-dashboard-form="add-artist"><input type="hidden" name="csrf" value="{csrf}">
+<label class="field">网易云艺人 ID<input id="artist-id" name="id" inputmode="numeric" pattern="[0-9]+" maxlength="20" required></label>
 <div class="dialog-actions"><button class="button outline" type="button" data-close-dialog>取消</button><button class="button primary" type="submit">添加艺人</button></div></form></div></dialog>
 <dialog class="dialog small-dialog" id="remove-artist" aria-labelledby="remove-title">
 <div class="dialog-header"><h2 id="remove-title">移除艺人</h2><button class="close-dialog" type="button" data-close-dialog aria-label="关闭移除艺人">×</button></div>

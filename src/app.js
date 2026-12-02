@@ -435,6 +435,80 @@ if (location.hash === '#settings' || notice.startsWith('schedule-') || notice.st
 }
 if (notice === 'artist-exists' || notice === 'artist-invalid') openDialog('add-artist');
 
+const addArtistDialog = document.getElementById('add-artist');
+const artistSearchForm = addArtistDialog.querySelector('[data-artist-search]');
+const artistKeyword = artistSearchForm.elements.keyword;
+const artistSearchButton = artistSearchForm.querySelector('button');
+const artistSearchFeedback = addArtistDialog.querySelector('[data-artist-search-feedback]');
+const artistSearchResults = addArtistDialog.querySelector('[data-artist-search-results]');
+const artistIdInput = document.getElementById('artist-id');
+const addArtistButton = artistIdInput.form.querySelector('button[type="submit"]');
+let artistSearchRequest;
+
+function clearArtistSearch() {
+  artistSearchRequest?.abort();
+  artistSearchRequest = undefined;
+  artistSearchButton.disabled = false;
+  artistSearchFeedback.textContent = '';
+  artistSearchResults.replaceChildren();
+  artistSearchResults.hidden = true;
+}
+
+artistKeyword.addEventListener('input', clearArtistSearch);
+addArtistDialog.addEventListener('close', () => {
+  artistSearchForm.reset();
+  clearArtistSearch();
+});
+
+artistSearchForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const keyword = artistKeyword.value.trim();
+  if (!keyword || artistSearchRequest) return;
+  clearArtistSearch();
+  const request = new AbortController();
+  artistSearchRequest = request;
+  artistSearchButton.disabled = true;
+  artistSearchFeedback.textContent = '正在搜索网易云艺人…';
+  const timeout = setTimeout(() => request.abort(), 20000);
+  try {
+    const response = await fetch('/artists/search', {
+      method: 'POST', body: new URLSearchParams({ csrf, keyword }), signal: request.signal,
+    });
+    if (!response.ok) throw new Error('Artist search failed');
+    const artists = await response.json();
+    if (artistSearchRequest !== request || !addArtistDialog.open) return;
+    for (const artist of artists) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      const details = document.createElement('span');
+      button.type = 'button';
+      button.textContent = artist.name;
+      details.textContent = [artist.translated_name, `ID ${artist.id}`].filter(Boolean).join(' · ');
+      button.append(details);
+      button.addEventListener('click', () => {
+        artistIdInput.value = artist.id;
+        artistKeyword.value = artist.name;
+        clearArtistSearch();
+        addArtistButton.focus({ preventScroll: true });
+      });
+      item.append(button);
+      artistSearchResults.append(item);
+    }
+    artistSearchFeedback.textContent = artists.length ? '选择一位艺人以填入 ID。' : '未找到匹配的艺人。';
+    artistSearchResults.hidden = artists.length === 0;
+  } catch {
+    if (artistSearchRequest === request && addArtistDialog.open) {
+      artistSearchFeedback.textContent = '暂时无法搜索网易云艺人，请稍后重试。';
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (artistSearchRequest === request) {
+      artistSearchRequest = undefined;
+      artistSearchButton.disabled = false;
+    }
+  }
+});
+
 function showFormFeedback(dialog, message, warning = false) {
   if (!dialog.open) {
     showToast(message, warning);
