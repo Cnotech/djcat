@@ -252,8 +252,9 @@ export function SettingsDialog({ state, location, mutate, busy, initialTab, feed
   return <FormDialog id="settings" title="运行设置" wide
     initialFocus={initialTab === 'wechat' ? wechatToggle : undefined} {...dialog}>
     <Tabs defaultValue={initialTab || 'schedule'} orientation="vertical"
-      className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 sm:gap-4">
-      <TabsList aria-label="设置分类" className="w-20 gap-1 sm:w-28 *:data-[slot=tabs-trigger]:min-h-9">
+      className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 sm:gap-6">
+      <TabsList aria-label="设置分类"
+        className="w-20 gap-1 sm:w-28 *:data-[slot=tabs-trigger]:min-h-9 *:data-[slot=tabs-trigger]:justify-center">
         <TabsTrigger value="schedule">抓取计划</TabsTrigger>
         <TabsTrigger value="location">我的位置</TabsTrigger>
         <TabsTrigger value="wechat">企业微信</TabsTrigger>
