@@ -145,7 +145,6 @@ pub struct Artist {
 pub struct WatchlistEntry<'a> {
     pub id: u64,
     pub artist: Option<&'a Artist>,
-    pub name: Option<&'a str>,
     pub display_name: Cow<'a, str>,
     pub concert_count: usize,
 }
@@ -192,10 +191,6 @@ pub struct Status {
 }
 
 impl Status {
-    pub fn artist_name<'a>(&'a self, id: u64, artist: Option<&'a Artist>) -> Cow<'a, str> {
-        display_artist_name(id, artist_name(artist, self.profiles.get(&id)))
-    }
-
     pub fn ordered_artists(&self, now_ms: i64) -> Vec<WatchlistEntry<'_>> {
         order_artists(&self.artists, &self.profiles, now_ms)
     }
@@ -853,7 +848,6 @@ fn order_artists<'a>(
             WatchlistEntry {
                 id: *id,
                 artist,
-                name,
                 display_name: display_artist_name(*id, name),
                 concert_count,
             }

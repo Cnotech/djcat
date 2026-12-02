@@ -1,15 +1,16 @@
-mod view;
+mod dashboard;
+mod frontend;
 
 use std::{fs, num::NonZeroU64, path::PathBuf, sync::Arc, thread::Thread, time::Duration};
 
 use axum::{
     Form, Router,
     extract::{
-        Path, RawQuery, State, WebSocketUpgrade,
+        Path, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -44,31 +45,9 @@ pub fn router(
     map_key: Option<String>,
 ) -> Router {
     Router::new()
-        .route("/", get(dashboard))
-        .route("/status.css", get(stylesheet))
-        .route("/app.js", get(javascript))
-        .route(
-            "/map.js",
-            get(|| async { text_asset("text/javascript; charset=utf-8", include_str!("map.js")) }),
-        )
-        .route(
-            "/vendor/leaflet.js",
-            get(|| async {
-                text_asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("vendor/leaflet/leaflet.js"),
-                )
-            }),
-        )
-        .route(
-            "/vendor/leaflet.css",
-            get(|| async {
-                text_asset(
-                    "text/css; charset=utf-8",
-                    include_str!("vendor/leaflet/leaflet.css"),
-                )
-            }),
-        )
+        .route("/", get(frontend::index))
+        .route("/assets/{file}", get(frontend::asset))
+        .route("/api/dashboard", get(dashboard_state))
         .route("/media-status", get(media_status))
         .route("/images/{kind}/{id}/{file}", get(image))
         .route("/artists", post(add_artist))
@@ -135,17 +114,8 @@ async fn stream_media_status(app: App, mut socket: WebSocket) -> anyhow::Result<
     let mut initial = state.clone();
     initial["content"] = content.clone();
     let mut sent_revision = revision.state;
-    send_socket_message(
-        &mut socket,
-        Message::Text(
-            json!({
-                "type": "snapshot", "csrf": &*app.csrf, "revision": sent_revision, "state": initial,
-            })
-            .to_string()
-            .into(),
-        ),
-    )
-    .await?;
+    let frame = snapshot_frame(&app, revision, initial);
+    send_socket_message(&mut socket, Message::Text(frame.to_string().into())).await?;
     let interval = Duration::from_secs(25);
     let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     let mut waiting_for_pong = false;
@@ -194,13 +164,9 @@ async fn read_media_status(
     tokio::task::spawn_blocking(move || {
         let now = now_ms();
         let snapshot = app.store.status(now)?;
-        let (manual_active, manual_label) = view::manual_crawl_status(&snapshot);
-        let names = view::ordered_artist_names(&snapshot, now);
-        let watchlist_order: Vec<_> = names.iter().map(|(id, _)| id).collect();
-        let artist_names: Map<_, _> = names
-            .iter()
-            .filter_map(|(id, name)| name.map(|name| (id.clone(), Value::String(name.into()))))
-            .collect();
+        let (manual_active, manual_label) = dashboard::manual_crawl_status(&snapshot);
+        let watchlist = dashboard::ordered_watchlist(&snapshot, now);
+        let (artist_names, watchlist_order) = dashboard::artist_names_and_order(&watchlist);
         // False marks a known missing location. Null is reserved for deleting a key in a delta.
         let locations: Map<_, _> = snapshot
             .locations
@@ -212,18 +178,27 @@ async fn read_media_status(
                 )
             })
             .collect();
-        let content = include_content.then(|| json!(view::render_live_content(&snapshot, now)));
+        let content =
+            include_content.then(|| json!(dashboard::dashboard_content(&snapshot, &watchlist, now)));
         let state = json!({
             "content_revision": revision.content,
             "artists": snapshot.avatars,
             "artist_names": artist_names,
             "watchlist_order": watchlist_order,
-            "crawl_indicators": view::crawl_indicators(&snapshot),
+            "crawl_indicators": dashboard::crawl_indicators(&snapshot),
             "covers": snapshot.covers,
             "locations": locations,
-            "plan": view::next_run_label(&snapshot, now),
+            "plan": dashboard::next_run_label(&snapshot, now),
+            "map_key": app.map_key.as_deref().unwrap_or_default(),
+            "schedule": {
+                "daily_start": snapshot.settings.schedule.daily_start.format("%H:%M:%S").to_string(),
+                "timezone": snapshot.settings.schedule.timezone,
+                "start_jitter_minutes": snapshot.settings.schedule.start_jitter_minutes,
+                "request_min_seconds": snapshot.request_pacing.min_seconds,
+                "request_jitter_seconds": snapshot.request_pacing.jitter_seconds,
+            },
             "manual": { "active": manual_active, "label": manual_label },
-            "wechat": view::wechat_state(&snapshot, app.gateway_error.as_deref()),
+            "wechat": dashboard::wechat_state(&snapshot, app.gateway_error.as_deref()),
         });
         Ok((state, content))
     })
@@ -262,18 +237,25 @@ mod media_tests {
         let before = json!({
             "artist_names": { "1": "Alpha", "2": "Beta" },
             "locations": { "10": { "lat": 30.0, "lon": 110.0 } },
-            "content": { "artist_tiles": { "1": "first", "2": "second", "3": "third" } },
+            "content": { "artist_tiles": {
+                "1": { "concert_count": 0 },
+                "2": { "concert_count": 1, "description": "等待首次抓取" },
+                "3": { "concert_count": 2 },
+            } },
         });
         let after = json!({
             "artist_names": { "1": "Alpha", "2": "Beta" },
             "locations": { "10": false },
-            "content": { "artist_tiles": { "1": "first", "2": "updated" } },
+            "content": { "artist_tiles": {
+                "1": { "concert_count": 0 },
+                "2": { "concert_count": 2, "description": "等待首次抓取" },
+            } },
         });
         assert_eq!(
             Value::Object(media_changes(&before, &after)),
             json!({
                 "locations": { "10": false },
-                "content": { "artist_tiles": { "2": "updated", "3": null } },
+                "content": { "artist_tiles": { "2": { "concert_count": 2 }, "3": null } },
             })
         );
         assert!(media_changes(&after, &after).is_empty());
@@ -285,19 +267,34 @@ async fn send_socket_message(socket: &mut WebSocket, message: Message) -> anyhow
     Ok(())
 }
 
-async fn javascript() -> impl IntoResponse {
-    text_asset("text/javascript; charset=utf-8", include_str!("app.js"))
+fn snapshot_frame(app: &App, revision: DashboardRevision, state: Value) -> Value {
+    json!({ "type": "snapshot", "csrf": &*app.csrf, "revision": revision.state, "state": state })
 }
 
-fn text_asset(content_type: &'static str, body: &'static str) -> Response {
+fn json_response(value: Value) -> Response {
     (
         [
-            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        body,
+        value.to_string(),
     )
         .into_response()
+}
+
+async fn dashboard_state(State(app): State<App>) -> Response {
+    let revision = app.store.dashboard_revision();
+    match read_media_status(&app, revision, true).await {
+        Ok((mut state, content)) => {
+            state["content"] = content.expect("dashboard snapshot includes content");
+            json_response(snapshot_frame(&app, revision, state))
+        }
+        Err(error) => {
+            eprintln!("读取状态页失败：{error:#}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "暂时无法读取抓取状态").into_response()
+        }
+    }
 }
 
 async fn image(
@@ -333,59 +330,6 @@ async fn image(
             .into_response(),
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-async fn stylesheet() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("status.css"),
-    )
-}
-
-async fn dashboard(
-    State(app): State<App>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    let now = now_ms();
-    let store = Arc::clone(&app.store);
-    let revision = store.dashboard_revision();
-    let socket_sources = request_host(&headers)
-        .map_or_else(String::new, |host| format!(" ws://{host} wss://{host}"));
-    let csp = format!(
-        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https://t0.tianditu.gov.cn; connect-src 'self' https://api.tianditu.gov.cn{socket_sources}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-    );
-    let notice = query
-        .as_deref()
-        .and_then(|query| query.strip_prefix("notice="));
-    let snapshot = tokio::task::spawn_blocking(move || store.status(now)).await;
-    match snapshot {
-        Ok(Ok(status)) => (
-            [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
-            ],
-            [(header::CONTENT_SECURITY_POLICY, csp)],
-            Html(view::render(
-                status,
-                &app.csrf,
-                app.gateway_error.as_deref(),
-                app.map_key.as_deref(),
-                notice,
-                now,
-                revision,
-            )),
-        )
-            .into_response(),
-        result => {
-            match result {
-                Ok(Err(error)) => eprintln!("读取状态页失败：{error:#}"),
-                Err(error) => eprintln!("状态页任务失败：{error}"),
-                Ok(Ok(_)) => unreachable!(),
-            }
-            (StatusCode::INTERNAL_SERVER_ERROR, "暂时无法读取抓取状态").into_response()
-        }
     }
 }
 
@@ -446,11 +390,7 @@ async fn search_artists(State(app): State<App>, Form(form): Form<ArtistSearchFor
                     })
                 })
                 .collect();
-            return (
-                [(header::CONTENT_TYPE, "application/json")],
-                json!(results).to_string(),
-            )
-                .into_response();
+            return json_response(json!(results));
         }
         Ok(Err(error)) => error,
         Err(error) => error.into(),
@@ -459,15 +399,19 @@ async fn search_artists(State(app): State<App>, Form(form): Form<ArtistSearchFor
     (StatusCode::BAD_GATEWAY, "暂时无法搜索网易云艺人").into_response()
 }
 
-async fn add_artist(State(app): State<App>, Form(form): Form<ArtistForm>) -> Response {
+async fn add_artist(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<ArtistForm>,
+) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
     }
     let Ok(id) = form.id.trim().parse::<NonZeroU64>() else {
-        return Redirect::to("/?notice=artist-invalid#watchlist").into_response();
+        return form_outcome(&headers, "/?notice=artist-invalid#watchlist");
     };
     let worker = app.scheduler.clone();
-    save(&app, move |store| {
+    save(&app, &headers, move |store| {
         Ok(if store.add_artist(id.get())? {
             worker.unpark();
             "/?notice=artist-added#watchlist"
@@ -480,13 +424,14 @@ async fn add_artist(State(app): State<App>, Form(form): Form<ArtistForm>) -> Res
 
 async fn remove_artist(
     State(app): State<App>,
+    headers: HeaderMap,
     Path(id): Path<u64>,
     Form(form): Form<CsrfForm>,
 ) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
     }
-    save(&app, move |store| {
+    save(&app, &headers, move |store| {
         Ok(if store.remove_artist(id)? {
             "/?notice=artist-removed#watchlist"
         } else {
@@ -496,7 +441,11 @@ async fn remove_artist(
     .await
 }
 
-async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>) -> Response {
+async fn update_schedule(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<ScheduleForm>,
+) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
     }
@@ -508,7 +457,7 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
         })
     })();
     let Some(schedule) = schedule.filter(|schedule| schedule.validate().is_ok()) else {
-        return Redirect::to("/?notice=schedule-invalid#settings").into_response();
+        return form_outcome(&headers, "/?notice=schedule-invalid#settings");
     };
     let pacing = match (form.request_min_seconds, form.request_jitter_seconds) {
         (None, None) => None,
@@ -520,7 +469,7 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
             let (Some(min_seconds), Some(jitter_seconds)) =
                 (parse_seconds(min), parse_seconds(jitter))
             else {
-                return Redirect::to("/?notice=schedule-pacing-invalid#settings").into_response();
+                return form_outcome(&headers, "/?notice=schedule-pacing-invalid#settings");
             };
             Some(RequestPacing {
                 min_seconds,
@@ -529,7 +478,7 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
         }
     };
     let worker = app.scheduler.clone();
-    save(&app, move |store| {
+    save(&app, &headers, move |store| {
         store.update_schedule(schedule, pacing)?;
         worker.unpark();
         Ok("/?notice=schedule-saved#settings")
@@ -537,12 +486,16 @@ async fn update_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>)
     .await
 }
 
-async fn run_manual_crawl(State(app): State<App>, Form(form): Form<CsrfForm>) -> Response {
+async fn run_manual_crawl(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
     }
     let worker = app.scheduler.clone();
-    save(&app, move |store| {
+    save(&app, &headers, move |store| {
         Ok(match store.queue_manual_crawl(now_ms())? {
             ManualCrawlRequest::Queued => {
                 worker.unpark();
@@ -555,15 +508,19 @@ async fn run_manual_crawl(State(app): State<App>, Form(form): Form<CsrfForm>) ->
     .await
 }
 
-async fn update_wechat(State(app): State<App>, Form(form): Form<WechatForm>) -> Response {
+async fn update_wechat(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<WechatForm>,
+) -> Response {
     if form.csrf != *app.csrf {
         return invalid_form();
     }
     if form.enabled && app.notifier.is_none() {
-        return Redirect::to("/?notice=wechat-unavailable#settings").into_response();
+        return form_outcome(&headers, "/?notice=wechat-unavailable#settings");
     }
     let worker = app.notifier.clone();
-    save(&app, move |store| {
+    save(&app, &headers, move |store| {
         store.set_wechat_enabled(form.enabled)?;
         if let Some(worker) = worker {
             worker.unpark();
@@ -583,11 +540,12 @@ fn invalid_form() -> Response {
 
 async fn save(
     app: &App,
+    headers: &HeaderMap,
     change: impl FnOnce(&Store) -> anyhow::Result<&'static str> + Send + 'static,
 ) -> Response {
     let store = Arc::clone(&app.store);
     let error = match tokio::task::spawn_blocking(move || change(&store)).await {
-        Ok(Ok(location)) => return Redirect::to(location).into_response(),
+        Ok(Ok(location)) => return form_outcome(headers, location),
         Ok(Err(error)) => error,
         Err(error) => error.into(),
     };
@@ -597,4 +555,20 @@ async fn save(
         "暂时无法保存，请稍后重试",
     )
         .into_response()
+}
+
+fn form_outcome(headers: &HeaderMap, location: &'static str) -> Response {
+    if headers
+        .get(header::ACCEPT)
+        .is_some_and(|accept| accept == "application/json")
+    {
+        let notice = location
+            .trim_start_matches("/?notice=")
+            .split('#')
+            .next()
+            .unwrap();
+        json_response(json!({ "notice": notice }))
+    } else {
+        Redirect::to(location).into_response()
+    }
 }

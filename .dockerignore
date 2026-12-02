@@ -1,5 +1,10 @@
 *
 !Cargo.toml
 !Cargo.lock
+!build.rs
+!frontend/
+!frontend/**
+frontend/node_modules/
+frontend/dist/
 !src/
 !src/**

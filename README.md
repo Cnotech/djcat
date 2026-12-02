@@ -2,18 +2,41 @@
 
 DJCat 每天从网易云音乐查询指定艺人的演出，提供本地状态页，并通过企业微信自建应用发送新演出提醒。
 
-## 本地运行
+## 本地开发
 
-复制 `config.example.toml` 为 `config.toml`，然后运行。
+首次启动时，将 `config.example.toml` 复制为 `config.toml`。在第一个终端运行 Rust 后端。
 
 ```powershell
 Copy-Item config.example.toml config.toml
 cargo run --locked -- serve
 ```
 
-服务启动时会加载配置文件同目录下的 `.env`。已有的进程环境变量优先，修改 `.env` 后需重启服务。
+安装 Node.js 22.12+（推荐 24），再在第二个终端运行。
 
-在浏览器打开 [管理页](http://127.0.0.1:3000/)。首页上方列出最近演出，下方通过「添加艺人」维护监控列表。右键点击艺人头像，或使用该艺人的「更多操作」按钮，可以移除艺人。右上角「设置」打开抓取计划和企业微信通知。若只想查询一次，可运行 `cargo run --locked -- 747030`。单次查询模式不写入服务的状态，也不会发送通知。
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+打开 [Vite 开发页](http://127.0.0.1:5173/)。React 界面支持热更新。Vite 把数据接口、艺人和设置操作、图片以及 `/media-status` WebSocket 代理到 Axum（默认 `127.0.0.1:3000`），并保留浏览器使用的 `Host`。如果修改了后端监听地址，可在启动 Vite 前设置 `$env:DJCAT_DEV_BACKEND = 'http://127.0.0.1:3001'`。
+
+页面使用 shadcn/ui 和 Tailwind CSS。通用组件在 `frontend/src/components/ui`，主题颜色和页面布局在 `frontend/src/status.css`。
+
+Rust 服务启动时会加载配置文件同目录下的 `.env`。已有的进程环境变量优先，修改 `.env` 后需重启 Rust 服务。天地图的浏览器应用域名限制需允许实际访问管理页的地址。
+
+## 本地运行生产构建
+
+使用同一个 Rust 服务提供前端和接口。在项目根目录运行以下命令，然后打开 [管理页](http://127.0.0.1:3000/)。
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+cargo run --locked -- serve
+```
+
+Cargo 将 `frontend/dist` 嵌入二进制。更新前端后，重新构建前端并运行 Cargo 即可。Docker 镜像会在构建阶段完成这两步，运行时只启动 DJCat。
+
+首页上方列出最近演出，下方通过「添加艺人」维护监控列表。右键点击艺人头像，或使用该艺人的「更多操作」按钮，可以移除艺人。右上角「设置」打开抓取计划和企业微信通知。若只想查询一次，可运行 `cargo run --locked -- 747030`。单次查询模式不写入服务的状态，也不会发送通知。
 
 程序每天在配置的当地时间和随机窗口内选择一次启动时刻，默认北京时间 09:00–09:15。抓取计划中的「最短请求间隔」和「随机追加上限」以秒为单位。每次请求完成后等待最短间隔，再随机追加 0 到上限之间的时长，默认是 61 秒加 0–60 秒。两项都可设为 0，负数按 0 保存。分页、重试和资料查询共用此间隔。新设置用于之后计算的等待时间。重启后会继续未完成的批次，当天错过的批次会在启动后补跑。
 
@@ -58,7 +81,7 @@ cp config.example.toml config.toml
 docker compose up -d --build
 ```
 
-Compose 将状态页发布到宿主机的 `127.0.0.1:3000`，并用 `djcat-data` 卷保存数据库。容器能否访问企业微信由 `WECOM_API_BASE` 指定的网关地址决定。修改部署目录的 `.env` 后，运行 `docker compose up -d` 更新容器配置。
+Compose 将容器内的 3000 端口发布到宿主机的 11300 端口，并用 `djcat-data` 卷保存数据库。容器能否访问企业微信由 `WECOM_API_BASE` 指定的网关地址决定。修改部署目录的 `.env` 后，运行 `docker compose up -d` 更新容器配置。
 
 在支持 ARM64 模拟的 x86-64 开发机上，用 Buildx 生成同一 ARM64 镜像。
 

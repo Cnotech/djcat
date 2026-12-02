@@ -1,0 +1,337 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { MapPin } from 'lucide-react';
+import { StatusAlert } from '@/components/status-alert';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Field, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+
+const storageKey = 'djcat:my-location';
+const chinaView = [[3.5, 73], [54, 136]];
+
+function point(lat, lon, name = '') {
+  if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
+  return { lat, lon, name: typeof name === 'string' ? name.trim().slice(0, 120) : '' };
+}
+
+function readPosition() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    return saved ? point(saved.lat, saved.lon, saved.name) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function useLocation() {
+  const [position, setPosition] = useState(readPosition);
+  const [temporary, setTemporary] = useState(false);
+  function savePosition(value) {
+    setPosition(value);
+    try {
+      if (value) localStorage.setItem(storageKey, JSON.stringify(value));
+      else localStorage.removeItem(storageKey);
+      setTemporary(false);
+    } catch {
+      setTemporary(Boolean(value));
+    }
+  }
+  return { position, temporary, savePosition };
+}
+
+export function distanceLabel(origin, destination) {
+  const radians = degrees => degrees * Math.PI / 180;
+  const dLat = radians(destination.lat - origin.lat);
+  const dLon = radians(destination.lon - origin.lon);
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(origin.lat)) * Math.cos(radians(destination.lat)) * Math.sin(dLon / 2) ** 2;
+  const metres = 2 * 6371008.8 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
+  if (metres < 100) return '直线距离不到 100 米';
+  if (metres < 950) return '直线距离约 ' + Math.round(metres / 50) * 50 + ' 米';
+  const km = (metres / 1000).toLocaleString('zh-CN', { maximumFractionDigits: metres >= 100000 ? 0 : 1 });
+  return '直线距离约 ' + km + ' 公里';
+}
+
+function positionMarker(map, position, showLabel) {
+  const icon = L.divIcon({ className: 'map-position-marker', iconSize: [18, 18], iconAnchor: [9, 9] });
+  const marker = L.marker([position.lat, position.lon], {
+    icon, keyboard: false, interactive: false, zIndexOffset: 500,
+  }).addTo(map);
+  if (showLabel) {
+    marker.bindTooltip('我的位置', {
+      permanent: true, direction: 'bottom', offset: [0, 9], className: 'map-position-label',
+    });
+  }
+  return marker;
+}
+
+function createMap(container, tileKey, setTileError, options) {
+  const map = L.map(container, { scrollWheelZoom: true, zoomSnap: 0.5, minZoom: 1, maxZoom: 18, ...options });
+  map.fitBounds(chinaView, { padding: [14, 14], animate: false });
+  if (tileKey) {
+    for (const layer of ['vec', 'cva']) {
+      const url = 'https://t0.tianditu.gov.cn/' + layer + '_w/wmts' +
+        '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=' + layer +
+        '&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}' +
+        '&tk=' + encodeURIComponent(tileKey);
+      const options = { minZoom: 1, maxZoom: 18 };
+      if (layer === 'vec') options.attribution = '&copy; <a href="https://www.tianditu.gov.cn/">天地图</a>';
+      const tiles = L.tileLayer(url, options);
+      if (layer === 'vec') {
+        tiles.on('tileerror', () => setTileError(true));
+        tiles.on('tileload', () => setTileError(false));
+      }
+      tiles.addTo(map);
+    }
+  }
+  return map;
+}
+
+function popupContent(group, venue, position, getTiming) {
+  const root = document.createElement('div');
+  root.className = 'map-popup';
+  for (const event of group) {
+    const section = document.createElement('section');
+    const title = document.createElement('h3');
+    title.textContent = event.title;
+    section.append(title);
+    const timing = [position && distanceLabel(position, venue), getTiming(event, Date.now())].filter(Boolean).join(' · ');
+    for (const text of [event.time, event.address, timing]) {
+      const line = document.createElement('p');
+      line.textContent = text;
+      section.append(line);
+    }
+    const detail = document.createElement('a');
+    detail.href = event.url;
+    detail.target = '_blank';
+    detail.rel = 'noopener';
+    detail.textContent = '打开网易云';
+    section.append(detail);
+    root.append(section);
+  }
+  return root;
+}
+
+export function ConcertMap({ tileKey, concerts, order, locations, position, getTiming }) {
+  const container = useRef(null);
+  const map = useRef(null);
+  const latestPosition = useRef(position);
+  const [tileError, setTileError] = useState(false);
+  const { venues, count, unknown } = useMemo(() => {
+    const venues = new Map();
+    let count = 0;
+    let unknown = false;
+    for (const id of order) {
+      const venue = locations[id];
+      if (!venue) {
+        unknown ||= venue === undefined;
+        continue;
+      }
+      count += 1;
+      const key = venue.lat + ',' + venue.lon;
+      const group = venues.get(key) ?? { venue, events: [] };
+      group.events.push(concerts[id]);
+      venues.set(key, group);
+    }
+    return { venues, count, unknown };
+  }, [concerts, order, locations]);
+
+  useEffect(() => {
+    setTileError(false);
+    const instance = createMap(container.current, tileKey, setTileError, { zoomControl: false });
+    map.current = instance;
+    return () => { instance.remove(); map.current = null; };
+  }, [tileKey]);
+
+  useEffect(() => {
+    const markers = L.featureGroup().addTo(map.current);
+    for (const { venue, events } of venues.values()) {
+      const icon = L.divIcon({
+        className: 'map-venue-marker', iconSize: [28, 28], iconAnchor: [14, 14],
+        popupAnchor: [0, -13], html: String(events.length),
+      });
+      const title = events[0].title;
+      const marker = L.marker([venue.lat, venue.lon], { icon, title }).addTo(markers);
+      marker.getElement()?.setAttribute('aria-label', events.length === 1 ? title : title + '等 ' + events.length + ' 场演出');
+      marker.bindPopup(() => popupContent(events, venue, latestPosition.current, getTiming), { maxHeight: 260 });
+    }
+    return () => markers.remove();
+  }, [venues, tileKey, getTiming]);
+
+  useEffect(() => {
+    latestPosition.current = position;
+    if (!position) return;
+    const marker = positionMarker(map.current, position, true);
+    return () => marker.remove();
+  }, [position, tileKey]);
+
+  let summary = unknown ? '正在补齐场馆坐标' : '暂无可标注的演出';
+  if (count) summary = (count === order.length ? count : count + ' / ' + order.length) + ' 场演出已标注';
+  return <section className="concert-map" aria-labelledby="concert-map-title">
+    <div className="map-frame">
+      <div className="map-title"><h2 id="concert-map-title">演出分布</h2></div>
+      <div ref={container} className="map-surface" aria-label="演出场馆地图" aria-describedby="concert-map-status" />
+    </div>
+    <div className="map-caption">
+      <p className="settings-help map-legend" id="concert-map-status" role="status">
+        <span className="venue-dot" aria-hidden="true" /><span>{summary}</span>
+      </p>
+      {position && <p className="map-legend"><span className="location-dot" aria-hidden="true" />我的位置</p>}
+    </div>
+    {!tileKey && <StatusAlert className="mx-3 mb-3 w-auto">配置天地图 Key 后可加载底图。</StatusAlert>}
+    {tileError && <StatusAlert warning className="mx-3 mb-3 w-auto">天地图底图加载失败，请检查网络、Key 和域名白名单。</StatusAlert>}
+  </section>;
+}
+
+async function findPlaces(query, tileKey, signal) {
+  const url = new URL('https://api.tianditu.gov.cn/v2/search');
+  url.search = new URLSearchParams({
+    postStr: JSON.stringify({
+      keyWord: query, level: 4, mapBound: '73,3.5,136,54', queryType: '1', start: 0, count: 6,
+    }),
+    type: 'query',
+    tk: tileKey,
+  });
+  const response = await fetch(url, { signal, credentials: 'omit' });
+  if (!response.ok) throw new Error('地点搜索失败');
+  const data = await response.json();
+  if (Number(data.status?.infocode) !== 1000) throw new Error('地点搜索失败');
+  const places = Array.isArray(data.pois) ? data.pois.slice() : [];
+  if (data.area) places.push(data.area);
+  const matches = [];
+  for (const place of places.slice(0, 6)) {
+    if (typeof place?.lonlat !== 'string') continue;
+    const [lon, lat] = place.lonlat.split(',').map(value => value.trim());
+    if (!lat || !lon) continue;
+    const location = point(Number(lat), Number(lon), place.name);
+    if (location?.name) matches.push({ location, address: typeof place.address === 'string' ? place.address : '' });
+  }
+  return matches;
+}
+
+function LocationPicker({ tileKey, position, onConfirm }) {
+  const container = useRef(null);
+  const map = useRef(null);
+  const [draft, setDraft] = useState(null);
+  const [tileError, setTileError] = useState(false);
+
+  useEffect(() => {
+    const instance = createMap(container.current, tileKey, setTileError);
+    map.current = instance;
+    if (position) instance.setView([position.lat, position.lon], 12);
+    instance.on('click', event => {
+      const { lat, lng } = event.latlng.wrap();
+      setDraft(point(lat, lng, '地图选点'));
+    });
+    return () => instance.remove();
+  }, [tileKey, position]);
+
+  useEffect(() => {
+    const coordinate = draft || position;
+    if (!coordinate) return;
+    const marker = positionMarker(map.current, coordinate, false);
+    return () => marker.remove();
+  }, [draft, position, tileKey]);
+
+  return <Card id="picker-panel" className="mt-3 gap-2 p-3 shadow-none">
+    <div ref={container} className="map-surface picker-surface" aria-label="选择我的位置" aria-describedby="picker-feedback" />
+    <div className="picker-caption">
+      <p className="settings-help" id="picker-feedback" role="status">
+        {draft ? '已标记位置，确认后应用。' : '点击地图标记你的位置，再确认。'}
+      </p>
+      <Button type="button" disabled={!draft} onClick={() => onConfirm(draft)}>使用此位置</Button>
+    </div>
+    {tileError && <StatusAlert warning>底图暂时无法加载，请检查网络或 Key 配置。</StatusAlert>}
+  </Card>;
+}
+
+export function LocationSettings({ location, tileKey }) {
+  const { position, temporary, savePosition } = location;
+  const searchInput = useRef(null);
+  const pickerButton = useRef(null);
+  const request = useRef(null);
+  const [search, setSearch] = useState({});
+  const [picker, setPicker] = useState(false);
+  useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
+
+  function clearSearch() {
+    request.current?.abort();
+    request.current = null;
+    setSearch({});
+  }
+
+  async function searchPlaces(event) {
+    event.preventDefault();
+    const query = searchInput.current.value.trim();
+    if (!query || !tileKey) return;
+    clearSearch();
+    setPicker(false);
+    const pending = new AbortController();
+    request.current = pending;
+    setSearch({ loading: true, message: '正在搜索地点…' });
+    try {
+      const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(10000)]);
+      const places = await findPlaces(query, tileKey, signal);
+      if (request.current === pending) {
+        setSearch({ places, message: places.length ? '' : '未找到地点。试试城市名加街道、地址或地标。' });
+      }
+    } catch {
+      if (request.current === pending) setSearch({ message: '暂时无法搜索地点，可以在地图上选点。' });
+    }
+  }
+
+  return <>
+    <div className="location-summary">
+      <div><h3>我的位置</h3><p className="settings-help" role="status">
+        {position ? '当前位置 · ' + (position.name || '已设置') : '添加位置后，演出卡片会显示估算直线距离。'}
+        {temporary && ' 此位置仅应用于当前页面。'}
+      </p></div>
+      {position && <Button variant="link" size="sm" className="h-auto px-0" type="button" onClick={() => {
+        savePosition(null);
+        searchInput.current.focus();
+      }}>清除位置</Button>}
+    </div>
+    <form className="place-search" onSubmit={searchPlaces}>
+      <Field className="gap-1.5">
+        <FieldLabel htmlFor="place-keyword">搜索地点</FieldLabel>
+        <div className="search-field">
+          <Input ref={searchInput} type="search" id="place-keyword" placeholder="城市、地址或地标"
+            maxLength={80} required disabled={!tileKey} onChange={clearSearch} />
+          <Button type="submit" disabled={!tileKey || search.loading}>
+            {search.loading && <Spinner aria-hidden="true" />}搜索
+          </Button>
+        </div>
+      </Field>
+    </form>
+    {search.message && <p className="settings-help search-feedback" role="status">{search.message}</p>}
+    {search.places?.length > 0 && <ul className="search-results">
+      {search.places.map(({ location: place, address }, index) => <li key={index}>
+        <Button variant="ghost" className="flex h-auto w-full flex-col items-start gap-0.5 whitespace-normal rounded-none text-left [overflow-wrap:anywhere]"
+          type="button" onClick={() => {
+            savePosition(place);
+            clearSearch();
+            searchInput.current.focus();
+          }}>
+          {place.name}
+          {address && address !== place.name && <span className="text-xs text-muted-foreground">{address}</span>}
+        </Button>
+      </li>)}
+    </ul>}
+    <div className="location-picker-actions">
+      <Button ref={pickerButton} variant="outline" type="button" aria-controls={picker ? 'picker-panel' : undefined}
+        aria-expanded={picker} disabled={!tileKey} onClick={() => {
+          clearSearch();
+          setPicker(!picker);
+        }}><MapPin aria-hidden="true" />{picker ? '收起地图' : '在地图上选点'}</Button>
+    </div>
+    {picker && <LocationPicker tileKey={tileKey} position={position} onConfirm={draft => {
+      savePosition(draft);
+      setPicker(false);
+      pickerButton.current.focus();
+    }} />}
+    {!tileKey && <StatusAlert className="mt-3">配置天地图 Key 后即可搜索地点和地图选点。</StatusAlert>}
+  </>;
+}
