@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::watch;
 
@@ -326,13 +326,19 @@ impl Store {
     }
 
     pub fn watchlist(&self, now_ms: i64) -> Result<Vec<u64>> {
-        let txn = self.db.begin_read()?;
-        let watched = read_watched_artists(
-            &txn.open_table(WATCHLIST)?,
-            &txn.open_table(ARTISTS)?,
-            &txn.open_table(PROFILES)?,
-        )?;
-        Ok(watched.ordered_ids(now_ms))
+        watchlist_ids(&self.db, now_ms)
+    }
+
+    pub fn read_watchlist(path: &Path, now_ms: i64) -> Result<Vec<u64>> {
+        let db = Database::open(path)
+            .map_err(|error| match error {
+                DatabaseError::DatabaseAlreadyOpen => {
+                    anyhow::Error::new(error).context("请先停止正在使用该数据库的 DJCat 服务")
+                }
+                _ => error.into(),
+            })
+            .with_context(|| format!("读取数据库 {} 失败", path.display()))?;
+        watchlist_ids(&db, now_ms)
     }
 
     pub fn is_watched(&self, id: u64) -> Result<bool> {
@@ -856,6 +862,16 @@ impl Store {
             last_sent_ms: timing.get("last_sent_ms")?.map(|value| value.value()),
         })
     }
+}
+
+fn watchlist_ids(db: &Database, now_ms: i64) -> Result<Vec<u64>> {
+    let txn = db.begin_read()?;
+    let watched = read_watched_artists(
+        &txn.open_table(WATCHLIST)?,
+        &txn.open_table(ARTISTS)?,
+        &txn.open_table(PROFILES)?,
+    )?;
+    Ok(watched.ordered_ids(now_ms))
 }
 
 fn read_watched_artists(

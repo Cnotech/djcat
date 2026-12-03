@@ -17,32 +17,37 @@ use crate::{
     wechat::Gateway,
 };
 
-const DEFAULT_ARTIST_ID: &str = "747030";
 const USAGE: &str = "用法：djcat [--config <配置文件>]  启动服务，默认读取 config.toml
-      djcat fetch [歌手 ID]          单次抓取，省略 ID 时查询默认歌手";
+      djcat [--config <配置文件>] fetch  单次抓取数据库中的全部关注歌手
+      djcat fetch <歌手 ID>             单次抓取指定歌手";
 
 fn main() -> Result<()> {
     let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        None => run_service(Path::new("config.toml")),
-        Some("--config") => {
-            let path = args.next().context(USAGE)?;
-            ensure!(args.next().is_none(), "{USAGE}");
-            run_service(Path::new(&path))
-        }
+    let mut action = args.next();
+    let config = if action.as_deref() == Some("--config") {
+        let path = args.next().context(USAGE)?;
+        action = args.next();
+        Some(path)
+    } else {
+        None
+    };
+    let path = Path::new(config.as_deref().unwrap_or("config.toml"));
+    match action.as_deref() {
+        None => run_service(path),
         Some("fetch") => {
             let id = args.next();
             ensure!(args.next().is_none(), "{USAGE}");
-            if matches!(id.as_deref(), Some("--help" | "-h")) {
-                println!("{USAGE}");
-                return Ok(());
+            match id.as_deref() {
+                None => lookup_watchlist(path),
+                Some("--help" | "-h") => {
+                    println!("{USAGE}");
+                    Ok(())
+                }
+                Some(id) => {
+                    let id: NonZeroU64 = id.parse().context("歌手 ID 必须是正整数")?;
+                    lookup(&Client::new(), id.get())
+                }
             }
-            let id: NonZeroU64 = id
-                .as_deref()
-                .unwrap_or(DEFAULT_ARTIST_ID)
-                .parse()
-                .context("歌手 ID 必须是正整数")?;
-            lookup(id.get())
         }
         Some("--help" | "-h") => {
             ensure!(args.next().is_none(), "{USAGE}");
@@ -75,9 +80,28 @@ fn load_service_env(config_path: &Path) -> Result<()> {
     }
 }
 
-fn lookup(id: u64) -> Result<()> {
+fn lookup_watchlist(path: &Path) -> Result<()> {
+    let config = Config::load(path)?;
+    let ids = Store::read_watchlist(&config.storage.path, scheduler::now_ms())?;
+    if ids.is_empty() {
+        println!("数据库中的关注列表为空");
+        return Ok(());
+    }
+    let client = Client::new();
+    let mut failures = 0;
+    for id in ids {
+        if let Err(error) = lookup(&client, id) {
+            eprintln!("歌手 {id} 抓取失败：{error:#}");
+            failures += 1;
+        }
+    }
+    ensure!(failures == 0, "{failures} 位歌手抓取失败");
+    Ok(())
+}
+
+fn lookup(client: &Client, id: u64) -> Result<()> {
     let timezone = chrono_tz::Asia::Shanghai;
-    let concerts = Client::new().fetch(id, |request| Ok(request()))??;
+    let concerts = client.fetch(id, |request| Ok(request()))??;
     if concerts.is_empty() {
         println!("歌手 {id} 的演出列表为空");
         return Ok(());

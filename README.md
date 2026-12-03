@@ -50,7 +50,9 @@ cargo run -- fetch
 cargo run -- fetch 6452
 ```
 
-省略歌手 ID 时查询默认歌手（ID 为 `747030`）。单次抓取会将结果输出到终端。
+省略歌手 ID 时，读取 `config.toml` 指向的数据库，抓取当前关注列表中的全部歌手。可用 `cargo run -- --config /path/to/config.toml fetch` 指定配置文件。如果服务正在使用这个数据库，请先停止服务。
+
+指定歌手 ID 时直接查询该歌手。单次抓取的结果会输出到终端。
 
 ## 本地开发
 
