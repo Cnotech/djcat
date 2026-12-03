@@ -8,7 +8,7 @@ mod wechat;
 
 use std::{env, num::NonZeroU64, path::Path, sync::Arc, thread};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::{
     concerts::{Client, format_time},
@@ -18,37 +18,49 @@ use crate::{
 };
 
 const DEFAULT_ARTIST_ID: &str = "747030";
+const USAGE: &str = "用法：djcat [--config <配置文件>]  启动服务，默认读取 config.toml
+      djcat fetch [歌手 ID]          单次抓取，省略 ID 时查询默认歌手";
 
 fn main() -> Result<()> {
     let mut args = env::args().skip(1);
-    let action = args.next();
-    match action.as_deref() {
-        Some("serve") => {
-            let path = args.next().unwrap_or_else(|| "config.toml".into());
-            ensure!(args.next().is_none(), "用法：djcat serve [config.toml]");
-            let path = Path::new(&path);
-            // Load process variables before Tokio or the service starts any threads.
-            load_service_env(path)?;
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .context("无法启动异步运行时")?
-                .block_on(serve(path))
+    match args.next().as_deref() {
+        None => run_service(Path::new("config.toml")),
+        Some("--config") => {
+            let path = args.next().context(USAGE)?;
+            ensure!(args.next().is_none(), "{USAGE}");
+            run_service(Path::new(&path))
         }
-        Some("--help" | "-h") => {
-            println!("用法：djcat [歌手 ID] 或 djcat serve [config.toml]");
-            Ok(())
-        }
-        _ => {
-            ensure!(args.next().is_none(), "用法：djcat [歌手 ID]");
-            let id: NonZeroU64 = action
+        Some("fetch") => {
+            let id = args.next();
+            ensure!(args.next().is_none(), "{USAGE}");
+            if matches!(id.as_deref(), Some("--help" | "-h")) {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            let id: NonZeroU64 = id
                 .as_deref()
                 .unwrap_or(DEFAULT_ARTIST_ID)
                 .parse()
                 .context("歌手 ID 必须是正整数")?;
             lookup(id.get())
         }
+        Some("--help" | "-h") => {
+            ensure!(args.next().is_none(), "{USAGE}");
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some(action) => bail!("未知命令或选项：{action}\n{USAGE}"),
     }
+}
+
+fn run_service(path: &Path) -> Result<()> {
+    // Load process variables before Tokio or the service starts any threads.
+    load_service_env(path)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("无法启动异步运行时")?
+        .block_on(serve(path))
 }
 
 fn load_service_env(config_path: &Path) -> Result<()> {

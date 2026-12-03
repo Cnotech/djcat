@@ -38,17 +38,26 @@ cp .env.example .env
 pnpm --dir frontend install
 pnpm --dir frontend run build
 
-cargo run -- serve
+cargo run
 ```
 
 打开 [Web 管理页](http://127.0.0.1:3000/)。前端构建会检查 TypeScript 类型，Cargo 会将 `frontend/dist` 嵌入二进制。更新前端后，重新构建前端并运行 Cargo。
+
+### 单次抓取
+
+```sh
+cargo run -- fetch
+cargo run -- fetch 6452
+```
+
+省略歌手 ID 时查询默认歌手（ID 为 `747030`）。单次抓取会将结果输出到终端。
 
 ## 本地开发
 
 复制配置模板后，在第一个终端启动 Rust 后端。
 
 ```sh
-cargo run -- serve
+cargo run
 ```
 
 在第二个终端启动前端开发服务器。
@@ -63,7 +72,7 @@ pnpm dev
 
 ## 配置文件
 
-从 [`config.example.toml`](config.example.toml) 创建配置文件。可用 `cargo run -- serve /path/to/config.toml` 指定配置文件。
+从 [`config.example.toml`](config.example.toml) 创建配置文件。服务默认读取当前目录的 `config.toml`，也可用 `cargo run -- --config /path/to/config.toml` 指定配置文件。
 
 | 配置项 | 模板默认值 | 用途 |
 | --- | --- | --- |

@@ -27,4 +27,4 @@ COPY frontend/src/components/ui/LICENSE /usr/share/doc/djcat/shadcn-LICENSE
 USER 10001:10001
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/djcat"]
-CMD ["serve", "/app/config.toml"]
+CMD ["--config", "/app/config.toml"]
