@@ -116,6 +116,8 @@ const messages = {
   'artist-removed': '已移除艺人。',
   'artist-missing': '这个艺人已不在监控列表中。',
   'artist-invalid': '请输入有效的正整数艺人 ID。',
+  'artist-crawl-queued': '已提交此艺人的资料和演出抓取，将按请求间隔执行。',
+  'artist-crawl-busy': '此艺人的抓取已排队或正在进行。',
   'artists-invalid': '请输入非空的 JSON 正整数数组，例如 [123, 456]。',
   'artists-exist': '这些艺人已在监控列表中。',
   'schedule-saved': '抓取计划已保存。',

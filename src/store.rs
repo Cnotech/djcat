@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     num::NonZeroU64,
     path::Path,
@@ -18,6 +18,7 @@ use crate::{
 };
 
 const PLAN: TableDefinition<&str, &[u8]> = TableDefinition::new("plan");
+const ARTIST_CRAWLS_KEY: &str = "artists";
 const PACING: TableDefinition<&str, i64> = TableDefinition::new("pacing");
 const CRAWL_REQUEST_ARTIST: &str = "crawl_request_artist";
 const ARTISTS: TableDefinition<u64, &[u8]> = TableDefinition::new("artists");
@@ -140,6 +141,23 @@ pub enum ManualCrawlRequest {
     EmptyWatchlist,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct ArtistCrawls {
+    pub active: Option<u64>,
+    pub pending: VecDeque<u64>,
+}
+
+pub enum ArtistCrawlRequest {
+    Queued,
+    AlreadyQueued,
+    NotWatched,
+}
+
+pub enum CrawlAttempt<'a> {
+    Batch(&'a CrawlPlan),
+    SingleArtist,
+}
+
 #[derive(Default, Debug, Deserialize, Serialize)]
 pub struct Artist {
     pub name: Option<String>,
@@ -185,6 +203,7 @@ pub struct Status {
     pub request_pacing: RequestPacing,
     pub plan: Option<Plan>,
     pub manual_crawl: Option<CrawlBatch>,
+    pub artist_crawls: ArtistCrawls,
     pub crawl_started_ms: Option<i64>,
     pub request_artist: Option<u64>,
     pub artists: Vec<(u64, Option<Artist>)>,
@@ -387,6 +406,14 @@ impl Store {
     pub fn remove_artist(&self, id: u64) -> Result<bool> {
         let txn = self.db.begin_write()?;
         let removed = txn.open_table(WATCHLIST)?.remove(id)?.is_some();
+        if removed {
+            let mut plans = txn.open_table(PLAN)?;
+            let mut crawls = read_artist_crawls(&plans)?;
+            if let Some(index) = crawls.pending.iter().position(|&queued| queued == id) {
+                crawls.pending.remove(index);
+                plans.insert(ARTIST_CRAWLS_KEY, encode(&crawls)?.as_slice())?;
+            }
+        }
         txn.commit()?;
         if removed {
             self.publish_dashboard_change(true);
@@ -448,6 +475,45 @@ impl Store {
         txn.commit()?;
         self.publish_dashboard_change(false);
         Ok(ManualCrawlRequest::Queued)
+    }
+
+    pub fn queue_artist_crawl(&self, id: u64) -> Result<ArtistCrawlRequest> {
+        let txn = self.db.begin_write()?;
+        if txn.open_table(WATCHLIST)?.get(id)?.is_none() {
+            return Ok(ArtistCrawlRequest::NotWatched);
+        }
+        {
+            let mut plans = txn.open_table(PLAN)?;
+            let mut crawls = read_artist_crawls(&plans)?;
+            if crawls.active == Some(id) || crawls.pending.contains(&id) {
+                return Ok(ArtistCrawlRequest::AlreadyQueued);
+            }
+            crawls.pending.push_back(id);
+            plans.insert(ARTIST_CRAWLS_KEY, encode(&crawls)?.as_slice())?;
+        }
+        txn.commit()?;
+        self.publish_dashboard_change(false);
+        Ok(ArtistCrawlRequest::Queued)
+    }
+
+    pub fn start_artist_crawl(&self) -> Result<Option<u64>> {
+        let txn = self.db.begin_write()?;
+        let id = {
+            let mut plans = txn.open_table(PLAN)?;
+            let mut crawls = read_artist_crawls(&plans)?;
+            if crawls.active.is_some() {
+                return Ok(crawls.active);
+            }
+            let Some(id) = crawls.pending.pop_front() else {
+                return Ok(None);
+            };
+            crawls.active = Some(id);
+            plans.insert(ARTIST_CRAWLS_KEY, encode(&crawls)?.as_slice())?;
+            id
+        };
+        txn.commit()?;
+        self.publish_dashboard_change(false);
+        Ok(Some(id))
     }
 
     pub fn save_crawl(&self, plan: &CrawlPlan, started_at_ms: Option<i64>) -> Result<()> {
@@ -514,13 +580,13 @@ impl Store {
     pub fn record_attempt(
         &self,
         artist_id: u64,
-        result: Result<Vec<Listing>>,
+        result: Option<Result<Vec<Listing>>>,
         now_ms: i64,
-        plan: &CrawlPlan,
+        attempt: CrawlAttempt<'_>,
     ) -> Result<()> {
         let txn = self.db.begin_write()?;
-        let watched = txn.open_table(WATCHLIST)?.get(artist_id)?.is_some();
-        if watched {
+        let updated = result.is_some() && txn.open_table(WATCHLIST)?.get(artist_id)?.is_some();
+        if let Some(result) = result.filter(|_| updated) {
             let mut artists = txn.open_table(ARTISTS)?;
             let mut artist: Artist = artists
                 .get(artist_id)?
@@ -565,9 +631,17 @@ impl Store {
             }
             artists.insert(artist_id, encode(&artist)?.as_slice())?;
         }
-        write_crawl(&txn, plan)?;
+        match attempt {
+            CrawlAttempt::Batch(plan) => write_crawl(&txn, plan)?,
+            CrawlAttempt::SingleArtist => {
+                let mut plans = txn.open_table(PLAN)?;
+                let mut crawls = read_artist_crawls(&plans)?;
+                crawls.active = None;
+                plans.insert(ARTIST_CRAWLS_KEY, encode(&crawls)?.as_slice())?;
+            }
+        }
         txn.commit()?;
-        self.publish_dashboard_change(watched);
+        self.publish_dashboard_change(updated);
         Ok(())
     }
 
@@ -848,6 +922,7 @@ impl Store {
                 .get("manual")?
                 .map(|value| decode(value.value()))
                 .transpose()?,
+            artist_crawls: read_artist_crawls(&plans)?,
             crawl_started_ms: timing.get("crawl_started_ms")?.map(|value| value.value()),
             request_artist: timing
                 .get(CRAWL_REQUEST_ARTIST)?
@@ -954,6 +1029,16 @@ fn write_crawl(txn: &redb::WriteTransaction, plan: &CrawlPlan) -> Result<()> {
     };
     txn.open_table(PLAN)?.insert(key, data.as_slice())?;
     Ok(())
+}
+
+fn read_artist_crawls(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<ArtistCrawls> {
+    table
+        .get(ARTIST_CRAWLS_KEY)?
+        .map(|value| decode(value.value()))
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 fn save_concert_metadata(
@@ -1136,16 +1221,16 @@ mod tests {
             store.finish_request(62_000)?;
             store.record_attempt(
                 id,
-                Ok(vec![Listing {
+                Some(Ok(vec![Listing {
                     concert: concert.clone(),
                     cover: None,
                     location: Some(VenueLocation {
                         lat: 32.04,
                         lon: 118.80,
                     }),
-                }]),
+                }])),
                 1_000,
-                &plan,
+                CrawlAttempt::Batch(&plan),
             )?;
             let mut notice = store.next_notification(1_000)?.context("missing notice")?;
             notice.sent_ms = Some(1_001);
@@ -1157,7 +1242,12 @@ mod tests {
         assert_eq!(store.next_request_ms()?, 62_000);
         assert!(store.request_in_flight()?);
         assert!(store.status(1_000)?.request_artist.is_none());
-        store.record_attempt(id, Err(anyhow::anyhow!("timeout")), 1_100, &plan)?;
+        store.record_attempt(
+            id,
+            Some(Err(anyhow::anyhow!("timeout"))),
+            1_100,
+            CrawlAttempt::Batch(&plan),
+        )?;
         let mut snapshot = store.status(1_100)?;
         assert_eq!(
             snapshot.locations[&concert.id],
@@ -1178,16 +1268,16 @@ mod tests {
 
         store.record_attempt(
             id,
-            Ok(vec![Listing {
+            Some(Ok(vec![Listing {
                 concert,
                 cover: None,
                 location: None,
-            }]),
+            }])),
             1_200,
-            &plan,
+            CrawlAttempt::Batch(&plan),
         )?;
         assert!(store.next_notification(1_200)?.is_none());
-        store.record_attempt(id, Ok(Vec::new()), 1_300, &plan)?;
+        store.record_attempt(id, Some(Ok(Vec::new())), 1_300, CrawlAttempt::Batch(&plan))?;
         let mut snapshot = store.status(1_300)?;
         let artist = snapshot
             .artists
@@ -1229,7 +1319,12 @@ mod tests {
             assert_eq!(batch.artist_ids, [3, 4]);
             batch.started = true;
             batch.cursor = 1;
-            store.record_attempt(3, Ok(Vec::new()), 1_000, &CrawlPlan::Manual(batch))?;
+            store.record_attempt(
+                3,
+                Some(Ok(Vec::new())),
+                1_000,
+                CrawlAttempt::Batch(&CrawlPlan::Manual(batch)),
+            )?;
         }
 
         let store = Store::open(&file, &[], settings)?;
@@ -1237,7 +1332,12 @@ mod tests {
         assert!(batch.started && batch.pending());
         assert_eq!(batch.cursor, 1);
         batch.cursor = 2;
-        store.record_attempt(4, Ok(Vec::new()), 1_100, &CrawlPlan::Manual(batch))?;
+        store.record_attempt(
+            4,
+            Some(Ok(Vec::new())),
+            1_100,
+            CrawlAttempt::Batch(&CrawlPlan::Manual(batch)),
+        )?;
         assert!(
             !store
                 .manual_crawl()?

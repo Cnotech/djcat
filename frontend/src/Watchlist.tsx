@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Copy, Ellipsis, ListChecks, Plus, Trash2 } from 'lucide-react';
+import { Copy, Ellipsis, ListChecks, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,7 +40,7 @@ async function copyText(text: string) {
   }
 }
 
-function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, remove }: {
+function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, crawl, remove }: {
   id: string;
   name: string;
   tile: ArtistTileData;
@@ -49,6 +49,7 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
   checked?: boolean;
   select: (id: string, checked: boolean) => void;
   copy: (id: string) => void;
+  crawl: (id: string) => void;
   remove: (id: string, opener: HTMLButtonElement | null) => void;
 }) {
   const toggle = useRef<HTMLButtonElement>(null);
@@ -93,6 +94,9 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
               aria-label={name + '的更多操作'}><Ellipsis aria-hidden="true" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" onCloseAutoFocus={menuClosed}>
+            <DropdownMenuItem onSelect={() => crawl(id)}>
+              <RefreshCw aria-hidden="true" />立即抓取
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => copy(id)}>
               <Copy aria-hidden="true" />复制艺人 ID
             </DropdownMenuItem>
@@ -104,6 +108,9 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
       </li>
     </ContextMenuTrigger>
     <ContextMenuContent onCloseAutoFocus={menuClosed}>
+      <ContextMenuItem onSelect={() => crawl(id)}>
+        <RefreshCw aria-hidden="true" />立即抓取
+      </ContextMenuItem>
       <ContextMenuItem onSelect={() => copy(id)}>
         <Copy aria-hidden="true" />复制艺人 ID
       </ContextMenuItem>
@@ -114,9 +121,10 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
   </ContextMenu>;
 }
 
-export function Watchlist({ state, add, remove, addButton, report }: {
+export function Watchlist({ state, add, crawl, remove, addButton, report }: {
   state: DashboardState;
   add: (opener: HTMLButtonElement) => void;
+  crawl: (id: string) => void;
   remove: (id: string, opener: HTMLButtonElement | null) => void;
   addButton: RefObject<HTMLButtonElement | null>;
   report: (feedback: FormFeedback) => void;
@@ -191,7 +199,7 @@ export function Watchlist({ state, add, remove, addButton, report }: {
       {order.length ? <ul className="artist-grid">{order.map(id => <ArtistTile key={id} id={id}
         name={artistName(state, id)} tile={state.content.artist_tiles[id]} avatar={state.artists[id]}
         indicator={state.crawl_indicators[id]} checked={showSelection ? selected.has(id) : undefined}
-        select={select} copy={copy} remove={remove} />)}</ul>
+        select={select} copy={copy} crawl={crawl} remove={remove} />)}</ul>
         : <Empty className="px-4 py-6 md:px-4 md:py-6">
           <EmptyHeader><EmptyDescription>你的监控列表是空的。</EmptyDescription></EmptyHeader>
         </Empty>}

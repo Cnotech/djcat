@@ -223,6 +223,34 @@ fn active_crawl(status: &Status) -> Option<(&'static str, &CrawlBatch)> {
 }
 
 pub(super) fn crawl_indicators(status: &Status) -> HashMap<u64, CrawlIndicator> {
+    let mut indicators = batch_crawl_indicators(status);
+    for &id in &status.artist_crawls.pending {
+        indicators.insert(
+            id,
+            CrawlIndicator {
+                state: "queued",
+                label: "单艺人抓取 · 已排队".into(),
+            },
+        );
+    }
+    if let Some(id) = status.artist_crawls.active {
+        let (state, label) = if status.request_artist == Some(id) {
+            ("fetching", "单艺人抓取 · 抓取中")
+        } else {
+            ("waiting", "单艺人抓取 · 等待间隔")
+        };
+        indicators.insert(
+            id,
+            CrawlIndicator {
+                state,
+                label: label.into(),
+            },
+        );
+    }
+    indicators
+}
+
+fn batch_crawl_indicators(status: &Status) -> HashMap<u64, CrawlIndicator> {
     let Some((kind, batch)) = active_crawl(status) else {
         return HashMap::new();
     };
@@ -314,7 +342,7 @@ mod tests {
 
     #[test]
     fn crawl_indicators_follow_the_active_batch_and_hide_after_completion() -> anyhow::Result<()> {
-        use crate::store::{CrawlPlan, Plan, RequestKind, Settings, Store};
+        use crate::store::{CrawlAttempt, CrawlPlan, Plan, RequestKind, Settings, Store};
 
         let folder = tempfile::tempdir()?;
         let ids = [3, 4, 5, 6];
@@ -350,9 +378,14 @@ mod tests {
         assert_eq!(crawl_indicators(&store.status(1_020)?)[&3].state, "waiting");
 
         plan.batch_mut().cursor = 1;
-        store.record_attempt(3, Ok(Vec::new()), 1_020, &plan)?;
+        store.record_attempt(3, Some(Ok(Vec::new())), 1_020, CrawlAttempt::Batch(&plan))?;
         plan.batch_mut().cursor = 2;
-        store.record_attempt(4, Err(anyhow::anyhow!("timeout")), 1_030, &plan)?;
+        store.record_attempt(
+            4,
+            Some(Err(anyhow::anyhow!("timeout"))),
+            1_030,
+            CrawlAttempt::Batch(&plan),
+        )?;
         store.record_profile(
             6,
             Some(&crate::concerts::ArtistProfile {
@@ -378,7 +411,7 @@ mod tests {
 
         for id in [5, 6] {
             plan.batch_mut().cursor += 1;
-            store.record_attempt(id, Ok(Vec::new()), 1_040, &plan)?;
+            store.record_attempt(id, Some(Ok(Vec::new())), 1_040, CrawlAttempt::Batch(&plan))?;
         }
         let status = store.status(1_040)?;
         assert!(crawl_indicators(&status).is_empty());
@@ -408,6 +441,7 @@ mod tests {
             request_pacing: Default::default(),
             plan: None,
             manual_crawl: None,
+            artist_crawls: Default::default(),
             crawl_started_ms: None,
             request_artist: None,
             artists: vec![

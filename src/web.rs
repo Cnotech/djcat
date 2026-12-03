@@ -21,7 +21,7 @@ use crate::{
     config::{RequestPacing, Schedule, parse_daily_start},
     images::content_type,
     scheduler::now_ms,
-    store::{DashboardRevision, ImageKind, ManualCrawlRequest, Store},
+    store::{ArtistCrawlRequest, DashboardRevision, ImageKind, ManualCrawlRequest, Store},
 };
 
 #[derive(Clone)]
@@ -53,6 +53,7 @@ pub fn router(
         .route("/artists", post(add_artist))
         .route("/artists/batch", post(add_artists))
         .route("/artists/search", post(search_artists))
+        .route("/artists/{id}/crawl", post(run_artist_crawl))
         .route("/artists/{id}/remove", post(remove_artist))
         .route("/settings/schedule", post(update_schedule))
         .route("/settings/schedule/run", post(run_manual_crawl))
@@ -472,6 +473,29 @@ async fn remove_artist(
             "/?notice=artist-removed#watchlist"
         } else {
             "/?notice=artist-missing#watchlist"
+        })
+    })
+    .await
+}
+
+async fn run_artist_crawl(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    if form.csrf != *app.csrf {
+        return invalid_form();
+    }
+    let worker = app.scheduler.clone();
+    save(&app, &headers, move |store| {
+        Ok(match store.queue_artist_crawl(id)? {
+            ArtistCrawlRequest::Queued => {
+                worker.unpark();
+                "/?notice=artist-crawl-queued#watchlist"
+            }
+            ArtistCrawlRequest::AlreadyQueued => "/?notice=artist-crawl-busy#watchlist",
+            ArtistCrawlRequest::NotWatched => "/?notice=artist-missing#watchlist",
         })
     })
     .await

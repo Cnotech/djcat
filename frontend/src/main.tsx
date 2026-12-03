@@ -95,6 +95,30 @@ function Management({ dashboard, refresh }: {
     toastTimer.current = setTimeout(() => setToast(undefined), 4000);
   }
 
+  function submit(path: string, fields = new URLSearchParams()) {
+    fields.set('csrf', csrf);
+    return readJson<{ notice: string; added?: number; skipped?: number }>(path, {
+      method: 'POST', body: fields, signal: AbortSignal.timeout(20000),
+    });
+  }
+
+  async function crawlArtist(id: string) {
+    try {
+      const { notice } = await submit(`/artists/${id}/crawl`);
+      const result = noticeFeedback(notice);
+      if (!result) throw new Error('缺少抓取结果');
+      showToast(result);
+      await refresh();
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 403) {
+        showToast({ message: '表单已失效，请重试。', warning: true });
+        await refresh();
+      } else {
+        showToast({ message: '暂时无法提交抓取，请稍后重试。', warning: true });
+      }
+    }
+  }
+
   useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   useEffect(() => {
@@ -133,7 +157,6 @@ function Management({ dashboard, refresh }: {
     for (const [name, value] of new FormData(event.currentTarget)) {
       if (typeof value === 'string') fields.append(name, value);
     }
-    fields.set('csrf', csrf);
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const restoreFocus = submitter instanceof HTMLButtonElement && document.activeElement === submitter;
     function report(result: FormFeedback) {
@@ -144,9 +167,7 @@ function Management({ dashboard, refresh }: {
     setBusy(path);
     setFeedback(undefined);
     try {
-      const { notice, added, skipped } = await readJson<{ notice: string; added?: number; skipped?: number }>(path, {
-        method: 'POST', body: fields, signal: AbortSignal.timeout(20000),
-      });
+      const { notice, added, skipped } = await submit(path, fields);
       const result = notice === 'artists-added' && added !== undefined && skipped !== undefined
         ? { message: `已添加 ${added} 位艺人。${skipped ? `已跳过 ${skipped} 个重复或已监控的 ID。` : ''}` }
         : noticeFeedback(notice);
@@ -195,7 +216,7 @@ function Management({ dashboard, refresh }: {
           <ConcertFeed state={state} position={locationState.position} now={now} />
         </Card>
       </section>
-      <Watchlist state={state} addButton={addButton} report={showToast}
+      <Watchlist state={state} addButton={addButton} report={showToast} crawl={crawlArtist}
         add={opener => openDialog({ type: 'add', opener })}
         remove={(id, opener) => openDialog({ type: 'remove', id, opener })} />
     </main>

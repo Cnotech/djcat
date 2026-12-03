@@ -8,10 +8,13 @@ use anyhow::{Context, Result};
 use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 
 use crate::{
-    concerts::Client,
+    concerts::{Client, Listing},
     config::Schedule,
     images::ImageCache,
-    store::{ArtistPreparation, CrawlBatch, CrawlPlan, MetadataLookup, Plan, RequestKind, Store},
+    store::{
+        ArtistPreparation, CrawlAttempt, CrawlBatch, CrawlPlan, MetadataLookup, Plan, RequestKind,
+        Store,
+    },
 };
 
 pub fn run(store: Arc<Store>, images: &ImageCache) -> Result<()> {
@@ -23,6 +26,7 @@ pub fn run(store: Arc<Store>, images: &ImageCache) -> Result<()> {
         finish_request(&store, &mut next_request)?;
     }
     loop {
+        run_artist_crawls(&client, &store, images, &mut next_request)?;
         let schedule = store.settings()?.schedule;
         let mut plan = get_plan(&schedule, &store)?;
         if !plan.batch.started
@@ -96,48 +100,69 @@ fn run_batch(
         store.save_crawl(&plan, Some(now_ms()))?;
     }
     loop {
+        run_artist_crawls(client, store, images, next_request)?;
         let batch = plan.batch_mut();
         let Some(&artist_id) = batch.artist_ids.get(batch.cursor) else {
             return Ok(());
         };
         batch.cursor += 1;
-        if !store.is_watched(artist_id)? {
-            store.save_crawl(&plan, None)?;
-            continue;
-        }
-        let cache_avatar = match store.first_crawl_preparation(artist_id, now_ms())? {
-            ArtistPreparation::FetchProfile => {
-                refresh_artist_profile(client, store, artist_id, next_request, RequestKind::Crawl)?;
-                true
-            }
-            ArtistPreparation::CacheAvatar => true,
-            ArtistPreparation::Ready => false,
-        };
-        if cache_avatar {
-            images.cache_artist(store, artist_id)?;
-            if !store.is_watched(artist_id)? {
-                store.save_crawl(&plan, None)?;
-                continue;
-            }
-        }
-        let result = client.fetch(artist_id, |request| {
-            paced_request(store, artist_id, next_request, request)
-        })?;
-        if !store.is_watched(artist_id)? {
-            store.save_crawl(&plan, None)?;
-            continue;
-        }
-        match &result {
-            Ok(concerts) => {
-                eprintln!(
-                    "歌手 {artist_id} 的演出列表已更新，共 {} 条",
-                    concerts.len()
-                )
-            }
-            Err(error) => eprintln!("歌手 {artist_id} 抓取失败：{error:#}"),
-        }
-        store.record_attempt(artist_id, result, now_ms(), &plan)?;
+        let result = crawl_artist(client, store, images, next_request, artist_id, false)?;
+        store.record_attempt(artist_id, result, now_ms(), CrawlAttempt::Batch(&plan))?;
     }
+}
+
+fn run_artist_crawls(
+    client: &Client,
+    store: &Store,
+    images: &ImageCache,
+    next_request: &mut Instant,
+) -> Result<()> {
+    while let Some(id) = store.start_artist_crawl()? {
+        let result = crawl_artist(client, store, images, next_request, id, true)?;
+        store.record_attempt(id, result, now_ms(), CrawlAttempt::SingleArtist)?;
+    }
+    Ok(())
+}
+
+fn crawl_artist(
+    client: &Client,
+    store: &Store,
+    images: &ImageCache,
+    next_request: &mut Instant,
+    artist_id: u64,
+    refresh_profile: bool,
+) -> Result<Option<Result<Vec<Listing>>>> {
+    if !store.is_watched(artist_id)? {
+        return Ok(None);
+    }
+    let preparation = if refresh_profile {
+        ArtistPreparation::FetchProfile
+    } else {
+        store.first_crawl_preparation(artist_id, now_ms())?
+    };
+    if matches!(preparation, ArtistPreparation::FetchProfile) {
+        refresh_artist_profile(client, store, artist_id, next_request, RequestKind::Crawl)?;
+    }
+    if !matches!(preparation, ArtistPreparation::Ready) {
+        images.cache_artist(store, artist_id)?;
+        if !store.is_watched(artist_id)? {
+            return Ok(None);
+        }
+    }
+    let result = client.fetch(artist_id, |request| {
+        paced_request(store, artist_id, next_request, request)
+    })?;
+    if !store.is_watched(artist_id)? {
+        return Ok(None);
+    }
+    match &result {
+        Ok(concerts) => eprintln!(
+            "歌手 {artist_id} 的演出列表已更新，共 {} 条",
+            concerts.len()
+        ),
+        Err(error) => eprintln!("歌手 {artist_id} 抓取失败：{error:#}"),
+    }
+    Ok(Some(result))
 }
 
 fn refresh_metadata(
@@ -282,8 +307,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        concerts::ArtistProfile,
         config::RequestPacing,
-        store::{ImageKind, Settings},
+        store::{ArtistCrawlRequest, ImageKind, Settings},
     };
 
     #[test]
@@ -358,6 +384,128 @@ mod tests {
                 [PROFILE, AVATAR, CONCERTS, CONCERTS]
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn queued_artist_refreshes_cached_profile_and_concerts_before_resuming_batch() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("djcat.redb");
+        let settings = Settings::default();
+        let store = Store::open(&path, &[3, 4, 5], settings)?;
+        store.update_schedule(
+            settings.schedule,
+            Some(RequestPacing {
+                min_seconds: 0,
+                jitter_seconds: 0,
+            }),
+        )?;
+        store.record_profile(
+            3,
+            Some(&ArtistProfile {
+                name: "Old name".into(),
+                avatar: None,
+            }),
+            1,
+        )?;
+        let mut daily = get_plan(&settings.schedule, &store)?;
+        daily.batch = CrawlBatch {
+            artist_ids: vec![3, 4],
+            cursor: 1,
+            started: true,
+        };
+        store.record_attempt(
+            3,
+            Some(Ok(Vec::new())),
+            1,
+            CrawlAttempt::Batch(&CrawlPlan::Daily(daily)),
+        )?;
+        assert!(matches!(
+            store.queue_artist_crawl(3)?,
+            ArtistCrawlRequest::Queued
+        ));
+        assert!(matches!(
+            store.queue_artist_crawl(5)?,
+            ArtistCrawlRequest::Queued
+        ));
+        assert!(store.remove_artist(5)?);
+        assert!(matches!(
+            store.queue_artist_crawl(5)?,
+            ArtistCrawlRequest::NotWatched
+        ));
+        assert_eq!(store.start_artist_crawl()?, Some(3));
+        drop(store);
+
+        let store = Store::open(&path, &[], settings)?;
+        assert!(matches!(
+            store.queue_artist_crawl(3)?,
+            ArtistCrawlRequest::AlreadyQueued
+        ));
+        assert!(store.add_artist(5)?);
+        let daily = store.plan()?.context("missing daily plan")?;
+        assert_eq!(daily.batch.cursor, 1);
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&requests);
+        let agent = ureq::Agent::config_builder()
+            .middleware(move |request: Request<SendBody>, _: MiddlewareNext| {
+                let path = request.uri().path();
+                let (kind, id, data): (_, _, &[u8]) = match path {
+                    "/api/artist/3" => (
+                        "profile",
+                        "3",
+                        br#"{"code":200,"artist":{"name":"Fresh name"}}"#,
+                    ),
+                    "/api/artist/4" => (
+                        "profile",
+                        "4",
+                        br#"{"code":200,"artist":{"name":"Artist Four"}}"#,
+                    ),
+                    "/api/concert/list/artconcerts" => (
+                        "concerts",
+                        request.headers()["referer"]
+                            .to_str()
+                            .expect("artist page referer is ASCII")
+                            .rsplit_once("id=")
+                            .unwrap()
+                            .1,
+                        br#"{"code":200,"hasMore":false,"data":[]}"#,
+                    ),
+                    _ => panic!("unexpected request to {path}"),
+                };
+                observed.lock().unwrap().push((kind, id.to_owned()));
+                Ok(Response::new(Body::builder().data(data)))
+            })
+            .build()
+            .new_agent();
+        let client = Client::with_agent(agent.clone());
+        let images = ImageCache::with_agent(Arc::new(folder.path().join("images")), agent);
+        run_batch(
+            &client,
+            &store,
+            &images,
+            &mut Instant::now(),
+            CrawlPlan::Daily(daily),
+        )?;
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                ("profile", "3".into()),
+                ("concerts", "3".into()),
+                ("profile", "4".into()),
+                ("concerts", "4".into())
+            ],
+        );
+        let status = store.status(now_ms())?;
+        assert_eq!(status.profiles[&3].name, "Fresh name");
+        assert!(status.artists.iter().any(|(id, artist)| {
+            *id == 3
+                && artist
+                    .as_ref()
+                    .is_some_and(|artist| artist.last_attempt_ms > 1 && artist.error.is_none())
+        }));
+        assert_eq!(status.plan.unwrap().batch.cursor, 2);
+        assert!(store.start_artist_crawl()?.is_none());
         Ok(())
     }
 
