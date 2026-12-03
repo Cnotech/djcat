@@ -5,6 +5,7 @@ export interface Coordinates {
 
 export interface Concert {
   artist_id: string;
+  artist_ids?: string[];
   title: string;
   address: string;
   url: string;

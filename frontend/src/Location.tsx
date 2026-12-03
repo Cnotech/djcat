@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import { cachedImageUrl } from './dashboard';
 import type { Concert, Coordinates, DashboardState } from './dashboard-types';
 
 const storageKey = 'djcat:my-location';
@@ -23,6 +24,17 @@ export interface LocationState {
 }
 
 type ConcertTiming = (concert: Concert, now: number) => string;
+
+export interface ArtistMapFocus {
+  artistId: string;
+  concertId?: string;
+}
+
+interface MappedConcert {
+  id: string;
+  concert: Concert;
+  venue: Coordinates;
+}
 
 function point(lat: number, lon: number, name: unknown = ''): SavedLocation | null {
   if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
@@ -110,85 +122,119 @@ function createMap(
   return map;
 }
 
-function popupContent(group: Concert[], venue: Coordinates, position: SavedLocation | null, getTiming: ConcertTiming) {
+function popupContent({ concert, venue }: MappedConcert, position: SavedLocation | null, getTiming: ConcertTiming) {
   const root = document.createElement('div');
   root.className = 'map-popup';
-  for (const event of group) {
-    const section = document.createElement('section');
-    const title = document.createElement('h3');
-    title.textContent = event.title;
-    section.append(title);
-    const timing = [position && distanceLabel(position, venue), getTiming(event, Date.now())].filter(Boolean).join(' · ');
-    for (const text of [event.time, event.address, timing]) {
-      const line = document.createElement('p');
-      line.textContent = text;
-      section.append(line);
-    }
-    const detail = document.createElement('a');
-    detail.href = event.url;
-    detail.target = '_blank';
-    detail.rel = 'noopener';
-    detail.textContent = '打开网易云';
-    section.append(detail);
-    root.append(section);
+  const title = document.createElement('h3');
+  title.textContent = concert.title;
+  root.append(title);
+  const timing = [position && distanceLabel(position, venue), getTiming(concert, Date.now())].filter(Boolean).join(' · ');
+  for (const text of [concert.time, concert.address, timing]) {
+    const line = document.createElement('p');
+    line.textContent = text;
+    root.append(line);
   }
+  const detail = document.createElement('a');
+  detail.href = concert.url;
+  detail.target = '_blank';
+  detail.rel = 'noopener';
+  detail.textContent = '打开网易云';
+  root.append(detail);
   return root;
 }
 
-export function ConcertMap({ tileKey, concerts, order, locations, position, getTiming }: {
-  tileKey: string;
-  concerts: DashboardState['content']['concerts'];
-  order: string[];
-  locations: DashboardState['locations'];
+function mapAvatar(name: string, source?: string) {
+  const avatar = document.createElement('div');
+  avatar.className = 'map-marker-avatar';
+  const initial = document.createElement('span');
+  initial.textContent = Array.from(name)[0] || '♪';
+  avatar.append(initial);
+  if (source) {
+    const image = document.createElement('img');
+    image.alt = '';
+    image.addEventListener('error', () => image.remove(), { once: true });
+    image.src = source;
+    avatar.append(image);
+  }
+  return avatar;
+}
+
+export function ConcertMap({ state, position, getTiming, focus, onFocus }: {
+  state: DashboardState;
   position: SavedLocation | null;
   getTiming: ConcertTiming;
+  focus: ArtistMapFocus | null;
+  onFocus: (focus: ArtistMapFocus) => void;
 }) {
+  const { map_key: tileKey, locations, artists, artist_names: artistNames,
+    content: { concerts, concert_order: order } } = state;
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map>(null);
   const latestPosition = useRef(position);
+  const lastStop = useRef<ArtistMapFocus>(null);
   const [tileError, setTileError] = useState(false);
-  const { venues, count, unknown } = useMemo(() => {
-    const venues = new Map<string, { venue: Coordinates; events: Concert[] }>();
-    let count = 0;
-    let unknown = false;
+  const { venues, byArtist } = useMemo(() => {
+    const venues = new Map<string, Map<string, MappedConcert[]>>();
+    const byArtist = new Map<string, MappedConcert[]>();
     for (const id of order) {
       const venue = locations[id];
-      if (!venue) {
-        unknown ||= venue === undefined;
-        continue;
-      }
-      count += 1;
+      if (!venue) continue;
+      const concert = concerts[id];
+      const event = { id, concert, venue };
       const key = venue.lat + ',' + venue.lon;
-      const group = venues.get(key) ?? { venue, events: [] };
-      group.events.push(concerts[id]);
-      venues.set(key, group);
+      const venueArtists = venues.get(key) ?? new Map<string, MappedConcert[]>();
+      venues.set(key, venueArtists);
+      for (const artistId of concert.artist_ids ?? [concert.artist_id]) {
+        const artistShows = byArtist.get(artistId) ?? [];
+        artistShows.push(event);
+        byArtist.set(artistId, artistShows);
+        const venueShows = venueArtists.get(artistId) ?? [];
+        venueShows.push(event);
+        venueArtists.set(artistId, venueShows);
+      }
     }
-    return { venues, count, unknown };
+    return { venues, byArtist };
   }, [concerts, order, locations]);
+  const latestShows = useRef(byArtist);
+  useEffect(() => { latestShows.current = byArtist; }, [byArtist]);
 
   useEffect(() => {
     if (!container.current) return;
     setTileError(false);
     const instance = createMap(container.current, tileKey, setTileError, { zoomControl: false });
+    const resize = new ResizeObserver(() => instance.invalidateSize({ debounceMoveend: true }));
+    resize.observe(container.current);
     map.current = instance;
-    return () => { instance.remove(); map.current = null; };
+    return () => { resize.disconnect(); instance.remove(); map.current = null; };
   }, [tileKey]);
 
   useEffect(() => {
     if (!map.current) return;
     const markers = L.featureGroup().addTo(map.current);
-    for (const { venue, events } of venues.values()) {
-      const icon = L.divIcon({
-        className: 'map-venue-marker', iconSize: [28, 28], iconAnchor: [14, 14],
-        popupAnchor: [0, -13], html: String(events.length),
-      });
-      const title = events[0].title;
-      const marker = L.marker([venue.lat, venue.lon], { icon, title }).addTo(markers);
-      marker.getElement()?.setAttribute('aria-label', events.length === 1 ? title : title + '等 ' + events.length + ' 场演出');
-      marker.bindPopup(() => popupContent(events, venue, latestPosition.current, getTiming), { maxHeight: 260 });
+    for (const venueArtists of venues.values()) {
+      const columns = Math.ceil(Math.sqrt(venueArtists.size));
+      const rows = Math.ceil(venueArtists.size / columns);
+      let index = 0;
+      for (const [artistId, events] of venueArtists) {
+        const { id, venue, concert } = events[0];
+        const name = artistNames[artistId] ?? '艺人 ' + artistId;
+        const row = Math.floor(index / columns);
+        const columnsInRow = Math.min(columns, venueArtists.size - row * columns);
+        const x = (index % columns - (columnsInRow - 1) / 2) * 36;
+        const y = (row - (rows - 1) / 2) * 36;
+        index += 1;
+        const icon = L.divIcon({
+          className: 'map-venue-marker', iconSize: [34, 34], iconAnchor: [17 - x, 17 - y],
+          html: mapAvatar(name, cachedImageUrl('artist', artistId, artists[artistId])),
+        });
+        const title = `${name} · ${concert.title}${events.length > 1 ? ` 等 ${events.length} 场演出` : ''}`;
+        const marker = L.marker([venue.lat, venue.lon], { icon, title, autoPanOnFocus: false }).addTo(markers);
+        marker.getElement()?.setAttribute('aria-label', title);
+        marker.on('click', () => onFocus({ artistId, concertId: id }));
+      }
     }
     return () => { markers.remove(); };
-  }, [venues, tileKey, getTiming]);
+  }, [venues, tileKey, artists, artistNames, onFocus]);
 
   useEffect(() => {
     latestPosition.current = position;
@@ -197,18 +243,55 @@ export function ConcertMap({ tileKey, concerts, order, locations, position, getT
     return () => { marker.remove(); };
   }, [position, tileKey]);
 
-  let summary = unknown ? '正在补齐场馆坐标' : '暂无可标注的演出';
-  if (count) summary = (count === order.length ? count : count + ' / ' + order.length) + ' 场演出已标注';
-  return <section className="concert-map" aria-labelledby="concert-map-title">
+  useEffect(() => {
+    const instance = map.current;
+    const shows = focus && latestShows.current.get(focus.artistId);
+    if (!instance || !focus || !shows?.length) return;
+    const artistId = focus.artistId;
+    const last = lastStop.current;
+    const previous = last?.artistId === artistId ? shows.findIndex(show => show.id === last.concertId) : -1;
+    const first = focus.concertId
+      ? Math.max(0, shows.findIndex(show => show.id === focus.concertId))
+      : (previous + 1) % shows.length;
+    const stops = [...shows.slice(first), ...shows.slice(0, first)].map(show => show.id);
+    const popup = L.popup({ maxHeight: 260, offset: [0, -16] });
+    let timer: number | undefined;
+    let updatingView = false;
+
+    function stop() {
+      if (!updatingView) window.clearTimeout(timer);
+    }
+    const showNext = () => {
+      const currentShows = latestShows.current.get(artistId);
+      while (stops.length) {
+        const id = stops.shift();
+        const show = currentShows?.find(show => show.id === id);
+        if (!show) continue;
+        lastStop.current = { artistId, concertId: show.id };
+        const center: L.LatLngTuple = [show.venue.lat, show.venue.lon];
+        updatingView = true;
+        popup.remove();
+        instance.setView(center, 12, { animate: false });
+        popup.setLatLng(center).setContent(popupContent(show, latestPosition.current, getTiming)).openOn(instance);
+        updatingView = false;
+        if (stops.length) timer = window.setTimeout(showNext, 5500);
+        return;
+      }
+    };
+
+    if (!focus.concertId) {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      container.current?.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
+    }
+    instance.on('dragstart zoomstart popupclose', stop);
+    showNext();
+    return () => { stop(); instance.off('dragstart zoomstart popupclose', stop); popup.remove(); };
+  }, [focus, tileKey, getTiming]);
+
+  return <section className="concert-map" id="concert-map" aria-labelledby="concert-map-title">
     <div className="map-frame">
       <div className="map-title"><h2 id="concert-map-title">演出分布</h2></div>
-      <div ref={container} className="map-surface" aria-label="演出场馆地图" aria-describedby="concert-map-status" />
-    </div>
-    <div className="map-caption">
-      <p className="settings-help map-legend" id="concert-map-status" role="status">
-        <span className="venue-dot" aria-hidden="true" /><span>{summary}</span>
-      </p>
-      {position && <p className="map-legend"><span className="location-dot" aria-hidden="true" />我的位置</p>}
+      <div ref={container} className="map-surface" aria-label="演出场馆地图" />
     </div>
     {!tileKey && <StatusAlert className="mx-3 mb-3 w-auto">配置天地图 Key 后可加载底图。</StatusAlert>}
     {tileError && <StatusAlert warning className="mx-3 mb-3 w-auto">天地图底图加载失败，请检查网络、Key 和域名白名单。</StatusAlert>}

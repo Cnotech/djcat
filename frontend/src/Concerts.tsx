@@ -3,6 +3,7 @@ import { Music } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { distanceLabel, type SavedLocation } from './Location';
+import { artistName, cachedImageUrl } from './dashboard';
 import type { Concert, Coordinates, DashboardState } from './dashboard-types';
 import { samplePosterPalette } from './poster';
 
@@ -14,10 +15,6 @@ const concertTimeUnits: [Intl.RelativeTimeFormatUnit, number][] = [
 ];
 const posterPalettes = new Map<string, ReturnType<typeof samplePosterPalette>>();
 
-export function artistName(state: DashboardState, id: string) {
-  return state.artist_names[id] ?? '艺人 ' + id;
-}
-
 export function concertTiming(concert: Concert, now: number) {
   const remaining = concert.start_ms - now;
   if (remaining <= 0) {
@@ -26,10 +23,6 @@ export function concertTiming(concert: Concert, now: number) {
   }
   const unit = concertTimeUnits.find(([, duration]) => remaining >= duration);
   return unit ? relativeTime.format(Math.floor(remaining / unit[1]), unit[0]) : '即将开始';
-}
-
-export function cachedImageUrl(kind: 'artist' | 'cover', id: string, file?: string) {
-  if (file) return '/images/' + kind + '/' + id + '/' + encodeURIComponent(file);
 }
 
 function CachedImage({ id, file, onReady }: {
@@ -57,14 +50,14 @@ function ConcertCard({ id, concert, cover, artist, coordinates, position, now }:
   const card = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => {
     card.current?.style.removeProperty('--cover-tone');
-    card.current?.style.removeProperty('--cover-light');
+    card.current?.style.removeProperty('--cover-shade');
   }, [cover]);
 
   function themePoster(picture: HTMLImageElement | null) {
     const style = card.current?.style;
     if (!style) return;
     style.removeProperty('--cover-tone');
-    style.removeProperty('--cover-light');
+    style.removeProperty('--cover-shade');
     if (!picture?.naturalWidth) return;
     const source = picture.currentSrc || picture.src;
     try {
@@ -72,7 +65,7 @@ function ConcertCard({ id, concert, cover, artist, coordinates, position, now }:
       const palette = posterPalettes.get(source);
       if (palette) {
         style.setProperty('--cover-tone', palette[0]);
-        style.setProperty('--cover-light', palette[1]);
+        style.setProperty('--cover-shade', palette[1]);
       }
     } catch {
       // Keep the default gradient if the image cannot be sampled.

@@ -8,12 +8,12 @@ import { Card } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { artistBatchPath } from './artist-ids';
-import { artistName, ConcertFeed, concertTiming } from './Concerts';
-import { HttpError, noticeFeedback, readJson, useDashboard } from './dashboard';
+import { ConcertFeed, concertTiming } from './Concerts';
+import { artistName, HttpError, noticeFeedback, readJson, useDashboard } from './dashboard';
 import type { DashboardSnapshot, FormFeedback } from './dashboard-types';
 import { AddArtistDialog, RemoveArtistDialog, SettingsDialog, type MutateDashboard, type SettingsSection } from './Dialogs';
 import brandMark from './favicon.svg?no-inline';
-import { ConcertMap, useLocation } from './Location';
+import { ConcertMap, useLocation, type ArtistMapFocus } from './Location';
 import { Watchlist } from './Watchlist';
 import './status.css';
 
@@ -74,6 +74,7 @@ function Management({ dashboard, refresh }: {
   const [feedback, setFeedback] = useState<FormFeedback>();
   const [toast, setToast] = useState<FormFeedback>();
   const [busy, setBusy] = useState<string | null>(null);
+  const [mapFocus, setMapFocus] = useState<ArtistMapFocus | null>(null);
 
   function openDialog(next: DashboardDialog, result?: FormFeedback) {
     activeDialog.current = next;
@@ -93,6 +94,15 @@ function Management({ dashboard, refresh }: {
     clearTimeout(toastTimer.current);
     setToast(result);
     toastTimer.current = setTimeout(() => setToast(undefined), 4000);
+  }
+
+  function focusArtist(artistId: string) {
+    const hasVenue = state.content.concert_order.some(id => {
+      const concert = state.content.concerts[id];
+      return state.locations[id] && (concert.artist_ids ?? [concert.artist_id]).includes(artistId);
+    });
+    if (hasVenue) setMapFocus({ artistId });
+    else showToast({ message: `${artistName(state, artistId)} 暂无可在地图上查看的演出。` });
   }
 
   function submit(path: string, fields = new URLSearchParams()) {
@@ -211,12 +221,12 @@ function Management({ dashboard, refresh }: {
         <h1 className="page-heading" id="events-title">最近演出</h1>
         {content.failed_artists > 0 && <StatusAlert warning className="mb-3">{content.failed_artists} 位艺人最近一次抓取失败，已有演出继续显示。</StatusAlert>}
         <Card className="event-overview gap-0 py-0">
-          <ConcertMap tileKey={state.map_key} concerts={content.concerts} order={content.concert_order}
-            locations={state.locations} position={locationState.position} getTiming={concertTiming} />
+          <ConcertMap state={state} position={locationState.position} getTiming={concertTiming}
+            focus={mapFocus} onFocus={setMapFocus} />
           <ConcertFeed state={state} position={locationState.position} now={now} />
         </Card>
       </section>
-      <Watchlist state={state} addButton={addButton} report={showToast} crawl={crawlArtist}
+      <Watchlist state={state} addButton={addButton} report={showToast} crawl={crawlArtist} focusArtist={focusArtist}
         add={opener => openDialog({ type: 'add', opener })}
         remove={(id, opener) => openDialog({ type: 'remove', id, opener })} />
     </main>

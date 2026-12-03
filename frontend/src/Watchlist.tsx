@@ -9,7 +9,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { artistName, cachedImageUrl } from './Concerts';
+import { artistName, cachedImageUrl } from './dashboard';
 import { artistIdsJson } from './artist-ids';
 import type { ArtistTileData, CrawlIndicator, DashboardState, FormFeedback } from './dashboard-types';
 
@@ -40,7 +40,7 @@ async function copyText(text: string) {
   }
 }
 
-function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, crawl, remove }: {
+function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, crawl, remove, focusArtist }: {
   id: string;
   name: string;
   tile: ArtistTileData;
@@ -50,6 +50,7 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
   select: (id: string, checked: boolean) => void;
   copy: (id: string) => void;
   crawl: (id: string) => void;
+  focusArtist: (id: string) => void;
   remove: (id: string, opener: HTMLButtonElement | null) => void;
 }) {
   const toggle = useRef<HTMLButtonElement>(null);
@@ -73,10 +74,13 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
           className="absolute start-1 top-2 z-10 size-5 cursor-pointer"
           checked={checked} onCheckedChange={value => select(id, value === true)} aria-label={'选择' + name} />}
         <div className="avatar-wrap">
-          <Avatar className="artist-avatar" aria-hidden="true">
-            {avatar && <AvatarImage src={cachedImageUrl('artist', id, avatar)} alt="" className="object-cover" />}
-            <AvatarFallback>{Array.from(name)[0] || '♪'}</AvatarFallback>
-          </Avatar>
+          <button type="button" className="artist-map-button" aria-controls="concert-map" aria-label={`在地图查看 ${name} 的演出`}
+            onClick={() => focusArtist(id)}>
+            <Avatar className="artist-avatar" aria-hidden="true">
+              {avatar && <AvatarImage src={cachedImageUrl('artist', id, avatar)} alt="" className="object-cover" />}
+              <AvatarFallback>{Array.from(name)[0] || '♪'}</AvatarFallback>
+            </Avatar>
+          </button>
           {tile.concert_count > 0 && <Badge className="show-badge min-w-6 justify-center rounded-full border-2 border-white px-1 tabular-nums"
             aria-hidden="true">{tile.concert_count}</Badge>}
           {indicator && <Tooltip>
@@ -121,10 +125,11 @@ function ArtistTile({ id, name, tile, avatar, indicator, checked, select, copy, 
   </ContextMenu>;
 }
 
-export function Watchlist({ state, add, crawl, remove, addButton, report }: {
+export function Watchlist({ state, add, crawl, remove, focusArtist, addButton, report }: {
   state: DashboardState;
   add: (opener: HTMLButtonElement) => void;
   crawl: (id: string) => void;
+  focusArtist: (id: string) => void;
   remove: (id: string, opener: HTMLButtonElement | null) => void;
   addButton: RefObject<HTMLButtonElement | null>;
   report: (feedback: FormFeedback) => void;
@@ -199,7 +204,7 @@ export function Watchlist({ state, add, crawl, remove, addButton, report }: {
       {order.length ? <ul className="artist-grid">{order.map(id => <ArtistTile key={id} id={id}
         name={artistName(state, id)} tile={state.content.artist_tiles[id]} avatar={state.artists[id]}
         indicator={state.crawl_indicators[id]} checked={showSelection ? selected.has(id) : undefined}
-        select={select} copy={copy} crawl={crawl} remove={remove} />)}</ul>
+        select={select} copy={copy} crawl={crawl} remove={remove} focusArtist={focusArtist} />)}</ul>
         : <Empty className="px-4 py-6 md:px-4 md:py-6">
           <EmptyHeader><EmptyDescription>你的监控列表是空的。</EmptyDescription></EmptyHeader>
         </Empty>}

@@ -1,10 +1,6 @@
 //! Builds dashboard state for the API and WebSocket.
 
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
-};
+use std::{cmp::Ordering, collections::HashMap, fmt::Write as _};
 
 use chrono_tz::Tz;
 use serde::Serialize;
@@ -27,6 +23,7 @@ pub(super) struct DashboardContent {
 #[derive(Serialize)]
 struct ConcertCard {
     artist_id: String,
+    artist_ids: Vec<String>,
     title: String,
     address: String,
     url: String,
@@ -47,8 +44,7 @@ pub(super) fn dashboard_content(
     watchlist: &[WatchlistEntry<'_>],
     now: i64,
 ) -> DashboardContent {
-    let mut events = Vec::new();
-    let mut shown = HashSet::new();
+    let mut events = HashMap::new();
     let mut failed_artists = 0;
     let mut fetched_artists = 0;
     for (id, artist) in &status.artists {
@@ -56,24 +52,28 @@ pub(super) fn dashboard_content(
         failed_artists += usize::from(artist.error.is_some());
         fetched_artists += usize::from(artist.last_success_ms.is_some());
         for event in artist.concerts.iter().filter(|event| event.is_active(now)) {
-            if shown.insert(event.id) {
-                events.push((*id, event));
-            }
+            let (_, artists) = events
+                .entry(event.id)
+                .or_insert_with(|| (event, Vec::new()));
+            artists.push(id.to_string());
         }
     }
-    events.sort_by_key(|(_, event)| (event.start_ms, event.id));
+    let mut events: Vec<_> = events.into_values().collect();
+    let event_count = events.len();
+    events.sort_by_key(|(event, _)| (event.start_ms, event.id));
     let concert_order = events
         .iter()
-        .map(|(_, event)| event.id.to_string())
+        .map(|(event, _)| event.id.to_string())
         .collect();
     let timezone = status.settings.schedule.timezone;
     let concerts = events
-        .iter()
-        .map(|(artist_id, event)| {
+        .into_iter()
+        .map(|(event, artist_ids)| {
             (
                 event.id,
                 ConcertCard {
-                    artist_id: artist_id.to_string(),
+                    artist_id: artist_ids[0].clone(),
+                    artist_ids,
                     title: event.title.clone(),
                     address: event.address.clone().unwrap_or_else(|| "场馆待公布".into()),
                     url: event.detail_url(),
@@ -98,7 +98,7 @@ pub(super) fn dashboard_content(
         })
         .collect();
     DashboardContent {
-        event_count: events.len(),
+        event_count,
         failed_artists,
         fetched_artists,
         concert_order,
@@ -457,7 +457,7 @@ mod tests {
                     5,
                     Some(Artist {
                         name: Some("alpha".into()),
-                        concerts: vec![event(51, 150)],
+                        concerts: vec![event(51, 150), event(31, 200)],
                         ..Artist::default()
                     }),
                 ),
@@ -465,7 +465,7 @@ mod tests {
                     3,
                     Some(Artist {
                         name: Some("legacy".into()),
-                        concerts: vec![event(31, 200)],
+                        concerts: vec![event(31, 200), event(51, 150)],
                         ..Artist::default()
                     }),
                 ),
@@ -493,7 +493,7 @@ mod tests {
         };
         let watchlist = ordered_watchlist(&status, 100);
         let (names, order) = artist_names_and_order(&watchlist);
-        assert_eq!(order, ["2", "3", "5", "1", "4"]);
+        assert_eq!(order, ["3", "5", "2", "1", "4"]);
         assert_eq!(names["3"], "Zeta");
         assert_eq!(names["5"], "alpha");
 
@@ -501,7 +501,8 @@ mod tests {
         assert_eq!(content.concert_order, ["51", "31", "21", "22"]);
         assert_eq!(content.artist_tiles[&2].concert_count, 2);
         assert_eq!(content.artist_tiles[&4].concert_count, 0);
-        assert_eq!(content.concerts[&31].artist_id, "3");
+        assert_eq!(content.concerts[&31].artist_id, "5");
+        assert_eq!(content.concerts[&31].artist_ids, ["5", "3"]);
         assert_eq!(
             content.concerts[&21].url,
             "https://music.163.com/show/m/detail/21"

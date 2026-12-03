@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DashboardDelta, DashboardSnapshot, DashboardState, FormFeedback } from './dashboard-types';
 
+export function artistName(state: DashboardState, id: string) {
+  return state.artist_names[id] ?? '艺人 ' + id;
+}
+
+export function cachedImageUrl(kind: 'artist' | 'cover', id: string, file?: string) {
+  if (file) return '/images/' + kind + '/' + id + '/' + encodeURIComponent(file);
+}
+
 export class HttpError extends Error {
   readonly status: number;
 

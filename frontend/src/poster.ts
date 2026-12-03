@@ -28,9 +28,20 @@ export function samplePosterPalette(picture: HTMLImageElement): [string, string]
   const dominant = colors[0];
   if (!dominant) return null;
   const accent = colors.find(color => color.reduce((distance, value, index) => distance + Math.abs(value - dominant[index]), 0) > 96) || dominant;
-  const tone = (color: number[], limit: number) => {
-    const scale = limit / Math.max(limit, ...color);
-    return color.map(value => Math.round(8 + value * scale)).join(' ');
-  };
-  return [tone(dominant, 55), tone(accent, 127)];
+  // Bound the gradient stops' luminance so the small, light card text stays readable.
+  return [posterTone(dominant, .12), posterTone(accent, .065)];
+}
+function posterTone(color: number[], luminance: number) {
+  const linear = color.map(channel => {
+    const value = channel / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  });
+  const brightness = .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2];
+  return linear.map(value => {
+    const toned = brightness > luminance
+      ? value * luminance / brightness
+      : value + (1 - value) * (luminance - brightness) / (1 - brightness);
+    const srgb = toned <= .0031308 ? 12.92 * toned : 1.055 * toned ** (1 / 2.4) - .055;
+    return Math.round(srgb * 255);
+  }).join(' ');
 }
