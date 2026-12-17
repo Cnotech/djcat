@@ -24,6 +24,7 @@ RUN apt-get update \
     && install -d -o 10001 -g 10001 /app/data
 COPY --from=build /build/target/release/djcat /usr/local/bin/djcat
 COPY frontend/src/components/ui/LICENSE /usr/share/doc/djcat/shadcn-LICENSE
+COPY --chown=0:10001 --chmod=0440 config.toml /app/config.toml
 USER 10001:10001
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/djcat"]

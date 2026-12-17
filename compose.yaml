@@ -14,12 +14,6 @@ services:
     ports:
       - "11300:3000"
     volumes:
-      - type: bind
-        source: ./config.toml
-        target: /app/config.toml
-        read_only: true
-        bind:
-          create_host_path: false
       - djcat-data:/app/data
 
 volumes:

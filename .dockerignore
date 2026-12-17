@@ -2,6 +2,7 @@
 !Cargo.toml
 !Cargo.lock
 !build.rs
+!config.toml
 !frontend/
 !frontend/**
 frontend/node_modules/

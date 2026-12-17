@@ -23,6 +23,8 @@ docker compose up -d --build
 
 打开 [Web 管理页](http://localhost:11300/)。远程部署时，将 `localhost` 换成服务器地址。
 
+构建镜像时会将 `config.toml` 复制到 `/app/config.toml`。修改配置后，重新运行 `docker compose up -d --build` 使其生效。密钥请放在 `.env` 中，避免打包进镜像。
+
 ### 从源码运行
 
 准备 Rust 1.90 或更高版本和 Node.js 24，推荐通过 `corepack` 安装和管理 `pnpm`。
